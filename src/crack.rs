@@ -287,7 +287,9 @@ fn zip_crate_check(data: &Arc<Vec<u8>>, index: usize, expected_crc: Option<u32>,
             Some(ar) => ar,
             None => return false,
         };
-        // zip 9.x 的 by_index_decrypt 返回单层 ZipResult<ZipFile>（密码错误时 Err(InvalidPassword)）。
+        // zip 9.x 的 by_index_decrypt 返回单层 ZipResult<ZipFile>；密码错误时是
+        // Err(InvalidPassword) 或 ZipError::Io(InvalidData("Invalid checksum"))，
+        // 统一按 Err(_) => false 处理（真实 IO 错误同样淘汰候选，可安全容忍）。
         match ar.by_index_decrypt(index, pw.as_bytes()) {
             Ok(mut f) => {
                 let expected_size = f.size();

@@ -553,7 +553,7 @@ fn verify_zip_candidate(
         zip::ZipArchive::new(file).map_err(|error| CandidateError::Fatal(map_zip_error(error)))?;
     let mut file = match archive.by_index_decrypt(index, password.as_bytes()) {
         Ok(file) => file,
-        Err(zip::result::ZipError::InvalidPassword) => return Ok(false),
+        Err(error) if is_zip_wrong_password_error(&error) => return Ok(false),
         Err(error) => return Err(CandidateError::Fatal(map_zip_error(error))),
     };
     let crc = file.crc32();
@@ -591,6 +591,20 @@ fn verify_zip_candidate(
         Err(CandidateError::Retryable(KitError::msg(
             "zip-entry-size: 候选密码解码输出或 CRC32 与声明不一致",
         )))
+    }
+}
+
+/// zip 9.x 的 ZipCrypto 校验字节不匹配返回
+/// `ZipError::Io(InvalidData("Invalid checksum"))` 而不是 `InvalidPassword`；
+/// 两者都等同于"密码错误"，按候选淘汰处理，不得升级为致命错误。
+fn is_zip_wrong_password_error(error: &zip::result::ZipError) -> bool {
+    match error {
+        zip::result::ZipError::InvalidPassword => true,
+        zip::result::ZipError::Io(io_error) => {
+            io_error.kind() == std::io::ErrorKind::InvalidData
+                && io_error.to_string().contains("Invalid checksum")
+        }
+        _ => false,
     }
 }
 
