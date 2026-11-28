@@ -206,6 +206,27 @@ fn no_arguments_defaults_to_auto_current_directory() {
 }
 
 #[test]
+fn no_arguments_without_json_prints_help_then_processes_current_directory() {
+    let g = TempGuard::new("cli_default_auto_plain");
+    std::fs::write(g.path().join("note.txt"), b"plain text without archives").unwrap();
+    let output = misckiller()
+        .current_dir(g.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn default auto plain");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Usage:"),
+        "无子命令非 JSON 模式应先打印帮助，stderr: {stderr}"
+    );
+    // 帮助打印后仍执行 auto：目录无归档返回 1，而非参数错误 4。
+    assert_eq!(output.status.code(), Some(1));
+    // stdout 保持干净（非 JSON 模式无 envelope，也不应有帮助文本混入 stdout）。
+    assert!(String::from_utf8_lossy(&output.stdout).trim().is_empty());
+}
+
+#[test]
 fn search_recurses_and_returns_keyword_hits() {
     let g = TempGuard::new("cli_search");
     let nested = g.path().join("nested");

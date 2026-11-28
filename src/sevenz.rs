@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use sevenz_rust2::{
@@ -137,7 +137,7 @@ pub fn extract_with_limits(
     };
     let archive = reader.archive();
     let before = state.clone();
-    let plans = build_plans(archive, password)?;
+    let plans = build_plans(archive)?;
     let mut warnings = Vec::new();
     let mut password_results = Vec::with_capacity(plans.len());
     let mut skipped_encrypted = 0usize;
@@ -348,10 +348,7 @@ fn open_metadata(path: &Path) -> KitResult<ArchiveReader<File>> {
     }
 }
 
-fn build_plans(
-    archive: &sevenz_rust2::Archive,
-    password: Option<&str>,
-) -> KitResult<Vec<EntryPlan>> {
+fn build_plans(archive: &sevenz_rust2::Archive) -> KitResult<Vec<EntryPlan>> {
     let mut plans = Vec::with_capacity(archive.files.len());
     let mut names = HashSet::new();
     let mut output_paths = HashSet::<PathBuf>::new();

@@ -1,7 +1,7 @@
 //! CLI 定义：clap 4 derive。
 //!
 //! 子命令：`scan`、`detect`、`fix`、`fake`、`crack`、`carve`、`auto`、
-//! `unwrap`、`search`。无参数时默认执行 `auto` 当前目录。
+//! `unwrap`、`search`。无参数时先打印帮助（非 JSON 模式），再执行 `auto` 当前目录。
 
 use std::path::PathBuf;
 

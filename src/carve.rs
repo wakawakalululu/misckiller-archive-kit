@@ -655,7 +655,7 @@ fn unique_extract_dir(archive_path: &Path) -> KitResult<PathBuf> {
         } else {
             format!("{stem}_extracted.{suffix}")
         };
-        match fs::create_dir(parent.join(name)) {
+        match fs::create_dir(parent.join(&name)) {
             Ok(()) => return Ok(parent.join(name)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),

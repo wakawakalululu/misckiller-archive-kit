@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use clap::{error::ErrorKind, Parser};
+use clap::{error::ErrorKind, CommandFactory, Parser};
 use serde_json::{json, Value};
 
 use misckiller_archive_kit::archive::{self, ArchiveKind, EntryPassword, EntryPasswordStatus};
@@ -86,7 +86,19 @@ fn main() -> ExitCode {
         }
     };
 
-    let command = cli.command.clone().unwrap_or_else(default_auto_command);
+    // 无子命令（如 Windows 双击）等价于对当前目录执行 auto；非 JSON 模式先打印
+    // 帮助让用户看到用法与子命令列表，再进入处理。JSON 模式保持 stdout 纯净，
+    // 只输出 envelope。
+    let command = match cli.command.clone() {
+        Some(command) => command,
+        None => {
+            if !json_requested {
+                // StyledStr 实现 Display；帮助文本自带结尾换行。
+                eprint!("{}", Cli::command().render_help());
+            }
+            default_auto_command()
+        }
+    };
     let command_name = command.name().to_string();
 
     let log_path = match logging::init(cli.log.as_deref()) {

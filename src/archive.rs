@@ -438,7 +438,7 @@ fn crack_zip(
         let name = meta
             .name()
             .map(|name| name.into_owned())
-            .ok_or_else(|| KitError::msg("unsupported: zip-entry-name: ZIP 条目名称编码不可读"))?;
+            .map_err(|_| KitError::msg("unsupported: zip-entry-name: ZIP 条目名称编码不可读"))?;
         if !meta.encrypted() {
             result.entries.push(EntryPasswordResult {
                 entry: name,
@@ -481,7 +481,7 @@ fn crack_zip(
     {
         result.archive_password = found_passwords.first().cloned();
     }
-    Ok(result)
+    Ok(())
 }
 
 enum CandidateError {
@@ -502,7 +502,7 @@ where
 {
     let chunk_size = pool
         .map(|pool| {
-            pool.num_threads()
+            pool.current_num_threads()
                 .saturating_mul(CANDIDATE_CHUNK_MULTIPLIER)
         })
         .unwrap_or(1)
@@ -555,11 +555,9 @@ fn verify_zip_candidate(
         Err(error) => return Err(CandidateError::Fatal(map_zip_error(error))),
     };
     let crc = file.crc32();
-    let expected_crc = if file.is_aes() && crc == 0 {
-        None
-    } else {
-        Some(crc)
-    };
+    // WinZip AES AE2 条目的 CRC 字段定义为 0（认证解密兜底）；非 AES 条目真实
+    // CRC32==0 的概率可忽略且仍有输出大小校验，统一以 0 表示"无期望 CRC"。
+    let expected_crc = if crc == 0 { None } else { Some(crc) };
     let expected_size = file.size();
     let mut state = UnwrapState::default();
     state
@@ -615,7 +613,7 @@ fn unwrap_zip(
         let name = meta
             .name()
             .map(|name| name.into_owned())
-            .ok_or_else(|| KitError::msg("unsupported: zip-entry-name: ZIP 条目名称编码不可读"))?;
+            .map_err(|_| KitError::msg("unsupported: zip-entry-name: ZIP 条目名称编码不可读"))?;
         // 即使条目最终会被跳过，也不能让符号链接名称绕过路径契约。
         safe_relative_path(&name)?;
         reject_special_zip(
@@ -742,11 +740,8 @@ fn unwrap_zip(
         }
         let size = file.size();
         let crc = file.crc32();
-        let expected_crc = if file.is_aes() && crc == 0 {
-            None
-        } else {
-            Some(crc)
-        };
+        // 与 verify_zip_candidate 相同：CRC 字段为 0（AES AE2）时不做 CRC 比对。
+        let expected_crc = if crc == 0 { None } else { Some(crc) };
         state.reserve(size, 1, limits)?;
         let target = prepare_destination(dest, &name, false)?;
         write_zip_entry(&mut file, &target, &name, size, expected_crc, state, limits)?;

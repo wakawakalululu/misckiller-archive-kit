@@ -563,7 +563,7 @@ pub fn parse_zip_bytes(data: &[u8], source: &Path) -> KitResult<ZipInfo> {
         zip64,
         comment,
         warnings,
-        source: source.clone(),
+        source: source.to_path_buf(),
         layout,
         layout_certain,
     })

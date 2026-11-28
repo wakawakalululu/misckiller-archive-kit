@@ -10,7 +10,7 @@
 misckiller [全局参数] [子命令] [子命令参数]
 ```
 
-Windows 使用 `misckiller.exe`。不写子命令时等价于：
+Windows 使用 `misckiller.exe`。不写子命令时先在 stderr 打印帮助（`--json` 模式跳过），再等价于：
 
 ```bash
 misckiller auto .

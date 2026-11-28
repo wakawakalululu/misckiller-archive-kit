@@ -20,7 +20,7 @@
 ## 1. 运行前提与能力边界
 
 - 二进制名：`misckiller`；Windows 为 `misckiller.exe`。
-- 无子命令时默认对当前目录执行 `auto`。
+- 无子命令时默认对当前目录执行 `auto`；非 JSON 模式会先在 stderr 打印帮助，`--json` 模式保持 stdout 纯 JSON。
 - 伪加密修复仍是 ZIP 专属；`unwrap`/`auto`/`carve` 已原生递归解包 ZIP/RAR/7z（RAR/7z 走归档级密码模型）。
 - `src/archive.rs`、`src/limits.rs` 的统一归档 API 已由 `lib.rs` 导出，RAR/7z 依赖（`rars`/`sevenz-rust2`）与 CLI 接线完成；正确性 CI 待验证。
 - 文件路径必须是已存在的目录或常规文件；配置错误在产生副作用前校验。

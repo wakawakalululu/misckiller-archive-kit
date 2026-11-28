@@ -23,7 +23,7 @@ Cargo 包名为 `misckiller-archive-kit`，二进制名为 `misckiller`，使用
 
 每个 zip 内含二进制、`README.md`、`USAGE.md`、由 `--help` 生成的 `CLI.txt` 和包内 `SHA256SUMS`。正式 Release 另有覆盖全部 zip 与外部校验文件的聚合 `SHA256SUMS`。资产命名、上传、备份回滚和四平台发布流水线已经配置，但尚未经过真实 CI 运行验证。
 
-Windows 下可把 `misckiller.exe` 放进题目目录后双击：无子命令等价于 `auto` 当前目录。更推荐在副本上操作，以便保留原始证据。
+Windows 下可把 `misckiller.exe` 放进题目目录后双击：无子命令先在 stderr 打印帮助，再对当前目录执行 `auto`（`--json` 模式不打印帮助，stdout 保持纯 JSON）。更推荐在副本上操作，以便保留原始证据。
 
 ### 从源码安装
 

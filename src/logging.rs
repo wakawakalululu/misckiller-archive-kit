@@ -3,9 +3,7 @@
 //! 两层时间戳均显式使用 UTC（`Z` 后缀），不依赖操作系统本地时区。
 //! 手写文件 MakeWriter，不引入 tracing-appender。
 
-use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
