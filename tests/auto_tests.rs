@@ -283,9 +283,15 @@ fn auto_crack_missing_exit_3() {
         )]),
     );
     let outcome = auto_run(g.path(), None, &[]).expect("auto");
+    let mut error_messages = Vec::new();
+    for value in &outcome.report.results {
+        if value["kind"].as_str() == Some("error") {
+            error_messages.push(value["message"].as_str().unwrap_or("").to_string());
+        }
+    }
     assert_eq!(
         outcome.exit_code, EXIT_CRACK_FAILED,
-        "crack 失败映射退出码 3"
+        "crack 失败映射退出码 3；error 记录: {error_messages:?}"
     );
     // 关键字搜索仍会执行（unreachable 明文不在任何产物中）。
     let results = &outcome.report.results;
