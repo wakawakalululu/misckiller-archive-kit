@@ -582,6 +582,11 @@ fn verify_zip_candidate(
         .map_err(|error| CandidateError::Fatal(error.into()))?;
     if writer.written() == expected_size && expected_crc.is_none_or(|crc| writer.crc32() == crc) {
         Ok(true)
+    } else if writer.written() == expected_size {
+        // 完整解码但 CRC 不匹配：ZipCrypto+Stored 的错误密码必然如此（乱码
+        // 也有正确长度），与 crack.rs 的既有语义一致——按候选淘汰处理，
+        // 不得升级为完整性错误而把“密码未找到”误报成操作失败。
+        Ok(false)
     } else {
         Err(CandidateError::Retryable(KitError::msg(
             "zip-entry-size: 候选密码解码输出或 CRC32 与声明不一致",
