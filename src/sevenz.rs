@@ -179,6 +179,7 @@ pub fn extract_with_limits(
     // 7z 的密码作用于加密 block。没有密码时无法可靠绕过加密 block 同时提取
     // 同包明文 block，因此保守地跳过整个归档，并明确报告加密条目。
     if skipped_encrypted != 0 {
+        warnings.push("存在加密条目且无可用密码，跳过整个归档".to_string());
         let mut report = UnwrapReport::new(ArchiveKind::SevenZ, dest, &before, state);
         report.warnings = warnings;
         report.password_results = password_results;
