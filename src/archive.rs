@@ -13,7 +13,6 @@ use crate::sevenz;
 use crate::{KitError, KitResult};
 
 pub use crate::limits::{UnwrapLimits, UnwrapState};
-pub use crate::limits::{UnwrapLimits as Limits, UnwrapState as State};
 
 // ZIP 解码器内存远小于 RAR/7z，但仍限制并发候选数，避免字典爆破时无限放大内存。
 const MAX_ZIP_CANDIDATE_WORKERS: usize = 4;
@@ -56,7 +55,7 @@ impl EntryPassword {
 }
 
 /// 单条目密码结果状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum EntryPasswordStatus {
     Plaintext,
     Cracked,
@@ -65,7 +64,7 @@ pub enum EntryPasswordStatus {
 }
 
 /// 单条目密码验证结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EntryPasswordResult {
     pub entry: String,
     pub password: Option<String>,

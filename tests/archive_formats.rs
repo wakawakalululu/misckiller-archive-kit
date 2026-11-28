@@ -307,7 +307,7 @@ fn detection_prefers_magic_over_extension() {
     );
     assert!(archive::unwrap_archive(
         &fallback,
-        temp.path().join("invalid-out"),
+        &temp.path().join("invalid-out"),
         &[],
         &mut UnwrapState::default(),
     )
@@ -448,7 +448,7 @@ fn zip_rejects_traversal_absolute_and_drive_paths() {
         let path = write_fixture(&temp, "unsafe.zip", &bytes);
         let result = archive::unwrap_archive(
             &path,
-            temp.path().join("out"),
+            &temp.path().join("out"),
             &[],
             &mut UnwrapState::default(),
         );
@@ -468,7 +468,7 @@ fn zip_rejects_unsafe_symlink_names_instead_of_skipping_them() {
         );
         let mut state = UnwrapState::default();
         let error =
-            archive::unwrap_archive(&path, temp.path().join("out"), &[], &mut state).unwrap_err();
+            archive::unwrap_archive(&path, &temp.path().join("out"), &[], &mut state).unwrap_err();
         assert!(error.to_string().contains("unsafe archive path"), "{error}");
         assert_eq!(state.skipped_symlinks, 0);
         assert!(!temp.path().join("out").exists());
@@ -483,7 +483,7 @@ fn zip_invalid_utf8_name_is_not_misreported_as_encryption() {
     let path = write_fixture(&temp, "invalid-name.zip", &bytes);
     let error = archive::unwrap_archive(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         &[],
         &mut UnwrapState::default(),
     )
@@ -507,7 +507,7 @@ fn zip_rejects_unix_and_dos_special_files() {
         assert_unsupported(
             archive::unwrap_archive(
                 &path,
-                temp.path().join("out"),
+                &temp.path().join("out"),
                 &[],
                 &mut UnwrapState::default(),
             )
@@ -538,7 +538,7 @@ fn shared_limits_accumulate_across_zip_and_sevenz() {
     let mut state = UnwrapState::default();
     archive::unwrap_archive_with_limits(
         &zip,
-        temp.path().join("zip-out"),
+        &temp.path().join("zip-out"),
         &[],
         &mut state,
         &limits,
@@ -546,7 +546,7 @@ fn shared_limits_accumulate_across_zip_and_sevenz() {
     .unwrap();
     let result = archive::unwrap_archive_with_limits(
         &seven,
-        temp.path().join("seven-out"),
+        &temp.path().join("seven-out"),
         &[],
         &mut state,
         &limits,
@@ -572,7 +572,7 @@ fn zip_password_verification_limit_marks_shared_state_truncated() {
     );
     archive::unwrap_archive_with_limits(
         &plain,
-        temp.path().join("plain-out"),
+        &temp.path().join("plain-out"),
         &[],
         &mut state,
         &limits,
@@ -586,7 +586,7 @@ fn zip_password_verification_limit_marks_shared_state_truncated() {
     );
     let result = archive::unwrap_archive_with_limits(
         &encrypted,
-        temp.path().join("encrypted-out"),
+        &temp.path().join("encrypted-out"),
         &[EntryPassword::Archive("secret".into())],
         &mut state,
         &limits,
@@ -611,7 +611,7 @@ fn zip_corrupt_encrypted_entry_is_not_reported_as_missing_password() {
 
     let error = archive::unwrap_archive(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         &[EntryPassword::Archive("secret".into())],
         &mut UnwrapState::default(),
     )
@@ -672,7 +672,7 @@ fn zip_shared_budget_stops_before_second_entry_output() {
     let mut state = UnwrapState::default();
     let result = archive::unwrap_archive_with_limits(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         &[EntryPassword::Archive("secret".into())],
         &mut state,
         &limits,
@@ -727,13 +727,7 @@ fn rar_password_validation_uses_real_decode() {
         assert!(!rar::try_password(&path, "wrong").unwrap());
         assert!(rar::try_password(&path, "rar-secret").unwrap());
         let dest = temp.path().join("out");
-        assert!(rar::extract(
-            &path,
-            dest.clone(),
-            Some("wrong"),
-            &mut UnwrapState::default(),
-        )
-        .is_err());
+        assert!(rar::extract(&path, &dest, Some("wrong"), &mut UnwrapState::default(),).is_err());
         assert!(!dest.exists(), "错误密码不应创建空输出目录或文件");
         rar::extract(
             &path,
@@ -785,7 +779,7 @@ fn rar_header_encryption_is_explicitly_unsupported_for_inspection() {
     assert_unsupported(
         rar::extract(
             &path,
-            temp.path().join("out"),
+            &temp.path().join("out"),
             Some("rar-secret"),
             &mut UnwrapState::default(),
         )
@@ -837,7 +831,7 @@ fn rar_rejects_traversal_and_skips_unix_symlink() {
     let path = write_fixture(&temp, "unsafe.rar", &rar5_traversal_bytes());
     let error = rar::extract(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         None,
         &mut UnwrapState::default(),
     )
@@ -858,7 +852,7 @@ fn rar_rejects_traversal_and_skips_unix_symlink() {
         .unwrap();
     let path = write_fixture(&temp, "link.rar", &builder.to_bytes().unwrap());
     let mut state = UnwrapState::default();
-    rar::extract(&path, temp.path().join("out"), None, &mut state).unwrap();
+    rar::extract(&path, &temp.path().join("out"), None, &mut state).unwrap();
     assert_eq!(state.skipped_symlinks, 1);
     assert!(!temp.path().join("out/link").exists());
 }
@@ -880,7 +874,7 @@ fn rar_rejects_unsafe_symlink_names_instead_of_skipping_them() {
     patch_rar5_name(&mut bytes, b"link1", b"../x");
     let path = write_fixture(&temp, "unsafe-link.rar", &bytes);
     let mut state = UnwrapState::default();
-    let error = rar::extract(&path, temp.path().join("out"), None, &mut state).unwrap_err();
+    let error = rar::extract(&path, &temp.path().join("out"), None, &mut state).unwrap_err();
     assert!(error.to_string().contains("unsafe archive path"), "{error}");
     assert_eq!(state.skipped_symlinks, 0);
     assert!(!temp.path().join("out").exists());
@@ -903,7 +897,7 @@ fn rar_rejects_duplicate_names_before_extraction() {
     assert_eq!(info.entries.len(), 2);
     let error = rar::extract(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         None,
         &mut UnwrapState::default(),
     )
@@ -924,7 +918,7 @@ fn rar_rejects_non_utf8_names_instead_of_using_lossy_display_names() {
     assert_unsupported(rar::inspect(&path).unwrap_err());
     let error = rar::extract(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         None,
         &mut UnwrapState::default(),
     )
@@ -956,7 +950,6 @@ fn rar4_unicode_name_is_used_for_output_while_callback_matches_raw_name() {
 #[test]
 fn rar_special_file_attributes_use_family_specific_host_numbering() {
     for version in [rars::ArchiveVersion::Rar40, rars::ArchiveVersion::Rar50] {
-        let temp = TempGuard::new("rar-attributes");
         let bytes = rar_bytes(version, &[("entry", b"data")], None);
         let archive = rars::ArchiveReader::read_reader_with_options(
             Cursor::new(bytes),
@@ -1014,7 +1007,7 @@ fn rar_rejects_solid_archives_with_different_entry_passwords() {
     ];
     let error = archive::unwrap_archive(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         &passwords,
         &mut UnwrapState::default(),
     )
@@ -1067,7 +1060,7 @@ fn rar_extract_rejects_unix_special_files() {
         assert_unsupported(
             rar::extract(
                 &path,
-                temp.path().join("out"),
+                &temp.path().join("out"),
                 None,
                 &mut UnwrapState::default(),
             )
@@ -1117,13 +1110,7 @@ fn sevenz_password_validation_and_extraction_use_aes() {
     assert!(!sevenz::try_password(&path, "wrong").unwrap());
     assert!(sevenz::try_password(&path, "seven-secret").unwrap());
     let dest = temp.path().join("out");
-    assert!(sevenz::extract(
-        &path,
-        dest.clone(),
-        Some("wrong"),
-        &mut UnwrapState::default(),
-    )
-    .is_err());
+    assert!(sevenz::extract(&path, &dest, Some("wrong"), &mut UnwrapState::default(),).is_err());
     assert!(!dest.exists(), "错误密码不应创建空输出目录或文件");
     sevenz::extract(
         &path,
@@ -1144,7 +1131,7 @@ fn sevenz_header_encryption_is_explicitly_unsupported_for_inspection() {
     assert_unsupported(
         sevenz::extract(
             &path,
-            temp.path().join("out"),
+            &temp.path().join("out"),
             Some("seven-secret"),
             &mut UnwrapState::default(),
         )
@@ -1158,7 +1145,7 @@ fn sevenz_per_entry_password_mapping_is_explicitly_unsupported() {
     let path = write_fixture(&temp, "encrypted.7z", &encrypted_sevenz_bytes(false));
     let error = archive::unwrap_archive(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         &[EntryPassword::Entry {
             name: "flag.txt".into(),
             password: "seven-secret".into(),
@@ -1181,7 +1168,7 @@ fn sevenz_rejects_traversal_and_anti_items() {
     );
     assert!(sevenz::extract(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         None,
         &mut UnwrapState::default(),
     )
@@ -1197,7 +1184,7 @@ fn sevenz_rejects_traversal_and_anti_items() {
     assert_unsupported(
         sevenz::extract(
             &path,
-            temp.path().join("out"),
+            &temp.path().join("out"),
             None,
             &mut UnwrapState::default(),
         )
@@ -1219,7 +1206,7 @@ fn sevenz_skipped_symlinks_do_not_consume_project_output_or_entry_budget() {
     };
     let mut state = UnwrapState::default();
     let report =
-        sevenz::extract_with_limits(&path, temp.path().join("out"), None, &mut state, &limits)
+        sevenz::extract_with_limits(&path, &temp.path().join("out"), None, &mut state, &limits)
             .unwrap();
     assert_eq!(report.extracted_entries, 0);
     assert_eq!(report.extracted_bytes, 0);
@@ -1239,7 +1226,7 @@ fn sevenz_encrypted_symlink_without_password_skips_whole_archive() {
         &encrypted_sevenz_symlink_bytes(),
     );
     let mut state = UnwrapState::default();
-    let report = sevenz::extract(&path, temp.path().join("out"), None, &mut state).unwrap();
+    let report = sevenz::extract(&path, &temp.path().join("out"), None, &mut state).unwrap();
     assert_eq!(report.extracted_entries, 0);
     assert_eq!(state.skipped_symlinks, 1);
     assert_eq!(state.skipped_encrypted, 1);
@@ -1266,7 +1253,7 @@ fn sevenz_duplicate_targets_are_rejected_before_extraction() {
     );
     let error = sevenz::extract(
         &path,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         None,
         &mut UnwrapState::default(),
     )
@@ -1286,7 +1273,7 @@ fn sevenz_skips_symlink_and_rejects_special_files() {
     link.windows_attributes = 0x8000 | (0o120777_u32 << 16);
     let path = write_fixture(&temp, "link.7z", &sevenz_bytes(&[link], false));
     let mut state = UnwrapState::default();
-    sevenz::extract(&path, temp.path().join("out"), None, &mut state).unwrap();
+    sevenz::extract(&path, &temp.path().join("out"), None, &mut state).unwrap();
     assert_eq!(state.skipped_symlinks, 1);
     assert!(!temp.path().join("out/link").exists());
 
@@ -1298,7 +1285,7 @@ fn sevenz_skips_symlink_and_rejects_special_files() {
     assert_unsupported(
         sevenz::extract(
             &path,
-            temp.path().join("out"),
+            &temp.path().join("out"),
             None,
             &mut UnwrapState::default(),
         )
@@ -1323,10 +1310,14 @@ fn entry_count_limit_marks_shared_state_truncated() {
         ),
     );
     let mut state = UnwrapState::default();
-    assert!(
-        rar::extract_with_limits(&rar, temp.path().join("rar-out"), None, &mut state, &limits,)
-            .is_err()
-    );
+    assert!(rar::extract_with_limits(
+        &rar,
+        &temp.path().join("rar-out"),
+        None,
+        &mut state,
+        &limits,
+    )
+    .is_err());
     assert!(state.truncated);
 
     let seven = write_fixture(
@@ -1340,7 +1331,7 @@ fn entry_count_limit_marks_shared_state_truncated() {
     let mut state = UnwrapState::default();
     assert!(sevenz::extract_with_limits(
         &seven,
-        temp.path().join("seven-out"),
+        &temp.path().join("seven-out"),
         None,
         &mut state,
         &limits,
@@ -1358,8 +1349,7 @@ fn rar_writer_failure_after_budget_exhaustion_is_reported_as_limit() {
     let error = rar::map_uniform_extract_error(
         rars::Error::WriterFailure("output budget exhausted"),
         &mut state,
-    )
-    .unwrap_err();
+    );
     assert!(
         error.to_string().starts_with("limit exceeded: rar:"),
         "{error}"
@@ -1379,7 +1369,7 @@ fn missing_passwords_are_skipped_and_reported() {
         ),
     );
     let mut state = UnwrapState::default();
-    let report = rar::extract(&rar, temp.path().join("out"), None, &mut state).unwrap();
+    let report = rar::extract(&rar, &temp.path().join("out"), None, &mut state).unwrap();
     assert_eq!(state.skipped_encrypted, 1);
     assert_eq!(report.extracted_entries, 0);
     assert_eq!(report.password_results.len(), 1);
@@ -1393,7 +1383,7 @@ fn missing_passwords_are_skipped_and_reported() {
     let mut strict_state = UnwrapState::default();
     let skipped = rar::extract_with_limits(
         &partial,
-        temp.path().join("skipped-out"),
+        &temp.path().join("skipped-out"),
         None,
         &mut strict_state,
         &strict,
@@ -1405,7 +1395,7 @@ fn missing_passwords_are_skipped_and_reported() {
     let temp = TempGuard::new("seven-missing-password");
     let seven = write_fixture(&temp, "encrypted.7z", &encrypted_sevenz_bytes(false));
     let mut state = UnwrapState::default();
-    let report = sevenz::extract(&seven, temp.path().join("out"), None, &mut state).unwrap();
+    let report = sevenz::extract(&seven, &temp.path().join("out"), None, &mut state).unwrap();
     assert_eq!(state.skipped_encrypted, 1);
     assert_eq!(report.extracted_entries, 0);
     assert_eq!(report.password_results.len(), 1);
@@ -1515,10 +1505,14 @@ fn output_limit_marks_shared_state_truncated_for_native_formats() {
         &rar_bytes(rars::ArchiveVersion::Rar50, &[("a", b"1234")], None),
     );
     let mut state = UnwrapState::default();
-    assert!(
-        rar::extract_with_limits(&rar, temp.path().join("rar-out"), None, &mut state, &limits,)
-            .is_err()
-    );
+    assert!(rar::extract_with_limits(
+        &rar,
+        &temp.path().join("rar-out"),
+        None,
+        &mut state,
+        &limits,
+    )
+    .is_err());
     assert!(state.truncated);
 
     let temp = TempGuard::new("seven-limit");
@@ -1530,7 +1524,7 @@ fn output_limit_marks_shared_state_truncated_for_native_formats() {
     let mut state = UnwrapState::default();
     assert!(sevenz::extract_with_limits(
         &seven,
-        temp.path().join("out"),
+        &temp.path().join("out"),
         None,
         &mut state,
         &limits,
