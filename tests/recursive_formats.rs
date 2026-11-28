@@ -1,6 +1,12 @@
 //! 跨格式递归、共享限额与 auto 七阶段流水线集成测试。
 //!
 //! 所有 ZIP/RAR/7z fixture 均在运行时生成；不依赖外部样本或 ignored 占位。
+//!
+//! 本 crate 通过 `#[path]` 直接包含 src 模块（与库入口相同的错误契约下编译）；
+//! 源模块中未被本测试使用的项在测试 crate 上下文会触发 dead_code，
+//! 故整体放行该 lint，不掩盖测试自身代码的其他告警。
+
+#![allow(dead_code)]
 
 #[path = "../src/archive.rs"]
 mod archive;
@@ -110,16 +116,6 @@ const VERDICT_CLEAN: &str = "clean";
 const VERDICT_PSEUDO: &str = "pseudo-encrypted";
 const VERDICT_REAL: &str = "real-encrypted";
 const VERDICT_INCONSISTENT: &str = "inconsistent";
-
-fn suggestion_for(verdict: &str) -> &'static str {
-    match verdict {
-        VERDICT_CLEAN => "无需处理",
-        VERDICT_PSEUDO => "fix 修复（misckiller fix <FILE>）",
-        VERDICT_INCONSISTENT => "fix 修复（统一清除 bit0）",
-        VERDICT_REAL => "crack 爆破（misckiller crack <FILE>）",
-        _ => "人工分析",
-    }
-}
 
 fn zip_with_file(name: &str, data: &[u8]) -> Vec<u8> {
     build_zip_bytes(&[ZipEntrySpec::stored(name, data)])

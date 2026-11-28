@@ -4,6 +4,7 @@
 mod common;
 
 use std::io::{Cursor, Write};
+use std::path::PathBuf;
 
 use common::{build_zip_bytes, TempGuard, ZipEntrySpec};
 use misckiller_archive_kit::crack::{
