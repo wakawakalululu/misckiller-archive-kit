@@ -75,6 +75,8 @@ pub struct EntryPasswordResult {
 /// 统一字典爆破结果。
 #[derive(Debug, Clone)]
 pub struct ArchiveCrackResult {
+    /// 归档类型元数据；lib 内由 auto 消费，#[path] 测试 crate 可能未读取。
+    #[allow(dead_code)]
     pub kind: ArchiveKind,
     pub archive_password: Option<String>,
     pub entries: Vec<EntryPasswordResult>,
@@ -96,6 +98,8 @@ impl Default for ArchiveCrackResult {
 #[derive(Debug, Clone)]
 pub struct UnwrapReport {
     pub kind: ArchiveKind,
+    /// 解包目标目录；lib 内由 auto 消费，#[path] 测试 crate 可能未读取。
+    #[allow(dead_code)]
     pub destination: PathBuf,
     pub extracted_entries: u64,
     pub extracted_bytes: u64,

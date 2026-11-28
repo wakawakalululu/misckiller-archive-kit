@@ -158,7 +158,7 @@ fn sevenz_bytes(entries: &[(&str, &[u8])], password: Option<&str>) -> Vec<u8> {
     for (name, data) in entries {
         writer
             .push_archive_entry(
-                ArchiveEntry::new_file(*name),
+                ArchiveEntry::new_file(name),
                 Some(Cursor::new(data.to_vec())),
             )
             .unwrap();
