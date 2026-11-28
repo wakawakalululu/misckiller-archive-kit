@@ -117,6 +117,19 @@ const VERDICT_PSEUDO: &str = "pseudo-encrypted";
 const VERDICT_REAL: &str = "real-encrypted";
 const VERDICT_INCONSISTENT: &str = "inconsistent";
 
+// #[path] 包含的 src 模块在 lib 上下文调用 `crate::suggestion_for`（lib.rs）；
+// 测试 crate 的 crate root 是本文件，必须提供同名函数供其解析。
+// 该引用源自自身已 dead 的调用者时会被判 dead_code，由文件级 allow 放行。
+fn suggestion_for(verdict: &str) -> &'static str {
+    match verdict {
+        VERDICT_CLEAN => "无需处理",
+        VERDICT_PSEUDO => "fix 修复（misckiller fix <FILE>）",
+        VERDICT_INCONSISTENT => "fix 修复（统一清除 bit0）",
+        VERDICT_REAL => "crack 爆破（misckiller crack <FILE>）",
+        _ => "人工分析",
+    }
+}
+
 fn zip_with_file(name: &str, data: &[u8]) -> Vec<u8> {
     build_zip_bytes(&[ZipEntrySpec::stored(name, data)])
 }
