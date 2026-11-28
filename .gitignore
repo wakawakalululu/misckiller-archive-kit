@@ -1,0 +1,12 @@
+/target
+.zco_logs/
+.local-logs/
+.agent-loop/
+_misckiller_work/
+*_carved/
+*_extracted/
+*.fixed.zip
+*.fake.zip
+*.rev
+*.hex.decoded
+*.b64.decoded

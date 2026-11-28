@@ -1,0 +1,264 @@
+# ============================================================
+# release：校验 v* tag 与 GitHub verified commit -> quality -> 四目标构建
+# 触发：push v* tag，或 workflow_dispatch 手动填写已存在的 v* tag。
+# 发布：仅四平台全部成功后创建/更新 Release，并附聚合 SHA256SUMS。
+# ============================================================
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的正式版本 tag（必须以 v 开头，例如 v0.1.0）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# 正式发布串行执行，避免多个 tag 同时创建 Release。
+concurrency:
+  group: release-publish-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+
+jobs:
+  validate:
+    name: 校验 tag 与已验证提交
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: 检出仓库与全部标签
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 解析 tag、校验提交签名状态并固定 SHA
+        id: resolve
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_TAG" =~ ^v[0-9][0-9A-Za-z._+-]*$ ]]; then
+            echo "[release][错误] tag 必须以 v 加数字开头，且只能含字母、数字、点、下划线、加号或连字符。" >&2
+            exit 1
+          fi
+          git check-ref-format "refs/tags/$REQUESTED_TAG"
+          git fetch --force origin "refs/tags/$REQUESTED_TAG:refs/tags/$REQUESTED_TAG"
+          if ! git cat-file -e "refs/tags/$REQUESTED_TAG^{commit}" 2>/dev/null; then
+            echo "[release][错误] tag 不存在或未指向可解析的 commit：$REQUESTED_TAG" >&2
+            exit 1
+          fi
+          sha="$(git rev-parse "refs/tags/$REQUESTED_TAG^{commit}")"
+          verified="$(gh api "repos/$GH_REPO/commits/$sha" --jq '.verified')"
+          if [ "$verified" != "true" ]; then
+            echo "[release][错误] commit $sha 未经 GitHub 标记为 verified，拒绝正式发布。" >&2
+            echo "请先在默认分支形成受信任提交（有效签名或 GitHub 网页合并），再移动/新建 tag 后重跑。" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$REQUESTED_TAG"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "[release] tag=$REQUESTED_TAG commit=$sha verified=true"
+
+  quality:
+    name: quality（fmt / check / clippy / test）
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出已验证的提交
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - name: 安装 Rust stable 与门禁组件
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 格式检查
+        run: cargo fmt --check
+
+      - name: 编译检查（不生成最终发布二进制）
+        run: cargo check --all-targets --locked
+
+      - name: Clippy 静态检查
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: 单元测试与集成测试
+        run: cargo test --all-targets --locked
+
+  build:
+    name: release ${{ matrix.platform }}-${{ matrix.arch }}
+    needs: [validate, quality]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows
+            arch: x86_64
+            binary: misckiller.exe
+            python: python
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+            arch: x86_64
+            binary: misckiller
+            python: python3
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos
+            arch: aarch64
+            binary: misckiller
+            python: python3
+          # 同一现代 macOS runner 上交叉编译 Intel 目标，避免依赖已退役的旧 runner 标签。
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            platform: macos
+            arch: x86_64
+            binary: misckiller
+            python: python3
+    steps:
+      - name: 检出已验证的提交
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - name: 安装 Rust stable 与矩阵目标
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: 构建 release 二进制
+        shell: bash
+        run: cargo build --release --target "${{ matrix.target }}" --locked
+
+      - name: 打包二进制、README、USAGE、CLI 与 SHA256
+        shell: bash
+        env:
+          BIN_PATH: target/${{ matrix.target }}/release/${{ matrix.binary }}
+          BIN_NAME: ${{ matrix.binary }}
+          ASSET_STEM: misckiller-${{ matrix.platform }}-${{ matrix.arch }}
+          PYTHON_BIN: ${{ matrix.python }}
+        run: |
+          rm -rf package dist
+          mkdir -p package dist
+          "$BIN_PATH" --help > package/CLI.txt
+          test -s package/CLI.txt
+          cp README.md package/README.md
+          cp docs/USAGE.md package/USAGE.md
+          cp "$BIN_PATH" "package/$BIN_NAME"
+          "$PYTHON_BIN" - <<'PY'
+          import hashlib
+          import os
+          import zipfile
+          from pathlib import Path
+
+          package = Path("package")
+          stem = os.environ["ASSET_STEM"]
+          names = [os.environ["BIN_NAME"], "README.md", "USAGE.md", "CLI.txt"]
+          lines = []
+          for name in names:
+              digest = hashlib.sha256((package / name).read_bytes()).hexdigest()
+              lines.append(f"{digest}  {name}")
+          (package / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          zip_path = Path("dist") / f"{stem}.zip"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+              for name in names + ["SHA256SUMS"]:
+                  archive.write(package / name, arcname=name)
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          (Path("dist") / f"{stem}.zip.sha256").write_text(
+              f"{digest}  {zip_path.name}\n", encoding="utf-8"
+          )
+          PY
+
+      - name: 上传平台产物与校验和
+        uses: actions/upload-artifact@v4
+        with:
+          name: misckiller-${{ matrix.platform }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+
+  release:
+    name: 校验并发布四平台资产
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 汇总四平台产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: misckiller-*
+          merge-multiple: true
+          path: dist
+
+      - name: 校验平台资产并生成聚合 SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          expected = [
+              "misckiller-windows-x86_64.zip",
+              "misckiller-linux-x86_64.zip",
+              "misckiller-macos-aarch64.zip",
+              "misckiller-macos-x86_64.zip",
+          ]
+          actual = {p.name for p in Path("dist").iterdir() if p.is_file()}
+          required = {item for name in expected for item in (name, name + ".sha256")}
+          missing = required - actual
+          if missing:
+              raise SystemExit(f"缺少正式发布资产: {sorted(missing)}")
+          for name in expected:
+              checksum = name + ".sha256"
+              lines = [line for line in (Path("dist") / checksum).read_text().splitlines() if line.strip()]
+              if len(lines) != 1:
+                  raise SystemExit(f"校验文件必须只有一行: {checksum}")
+              digest, filename = lines[0].split(None, 1)
+              filename = filename.lstrip("*")
+              if filename != name:
+                  raise SystemExit(f"校验文件名不匹配: {filename} != {name}")
+              real = hashlib.sha256((Path("dist") / name).read_bytes()).hexdigest()
+              if digest.lower() != real:
+                  raise SystemExit(f"SHA256 不匹配: {name}")
+          unexpected = actual - required
+          if unexpected:
+              raise SystemExit(f"发现非预期发布资产: {sorted(unexpected)}")
+          PY
+          cd dist
+          sha256sum *.zip *.zip.sha256 | LC_ALL=C sort -k2,2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: 创建或更新 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          target_commitish: ${{ needs.validate.outputs.sha }}
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/SHA256SUMS

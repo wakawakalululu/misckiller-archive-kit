@@ -1,0 +1,188 @@
+# ============================================================================
+# rust-ci-dev-loop 安全基线模板（项目级/全局一致）
+# 复制到 .github/workflows/build-loop.yml；确认 Cargo.toml 有
+# [profile.dev-release]、README.md 与 docs/USAGE.md 存在。
+# 本项目实际 workflow 还包含固定 fixture 的 --help/auto/JSON 冒烟。
+# 原则：本地禁止 check/clippy/test/build；全部编译与测试在 CI 执行。
+# dev-latest 只覆盖资产，不删除/移动 tag；发布队列串行并保留旧资产备份。
+# ============================================================================
+name: build-loop
+
+on:
+  push:
+    branches:
+      - dev
+      - "agent/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-latest-publish-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+
+jobs:
+  quality:
+    name: quality（fmt / check / clippy / test）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      - name: cargo check --all-targets
+        run: cargo check --all-targets --locked
+      - name: cargo clippy --all-targets
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: cargo test --all-targets
+        run: cargo test --all-targets --locked
+
+  dev-release:
+    name: dev-release ${{ matrix.platform }}-${{ matrix.arch }}
+    needs: quality
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows
+            arch: x86_64
+            binary: misckiller.exe
+            python: python
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+            arch: x86_64
+            binary: misckiller
+            python: python3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: 构建 dev-release
+        shell: bash
+        run: cargo build --profile dev-release --target "${{ matrix.target }}" --locked
+      - name: 打包二进制、文档、CLI 与 SHA256
+        shell: bash
+        env:
+          BIN_PATH: target/${{ matrix.target }}/dev-release/${{ matrix.binary }}
+          BIN_NAME: ${{ matrix.binary }}
+          ASSET_STEM: misckiller-dev-${{ matrix.platform }}-${{ matrix.arch }}
+          PYTHON_BIN: ${{ matrix.python }}
+        run: |
+          rm -rf package dist
+          mkdir -p package dist
+          "$BIN_PATH" --help > package/CLI.txt
+          test -s package/CLI.txt
+          cp README.md package/README.md
+          cp docs/USAGE.md package/USAGE.md
+          cp "$BIN_PATH" "package/$BIN_NAME"
+          "$PYTHON_BIN" - <<'PY'
+          import hashlib
+          import os
+          import zipfile
+          from pathlib import Path
+
+          package = Path("package")
+          stem = os.environ["ASSET_STEM"]
+          names = [os.environ["BIN_NAME"], "README.md", "USAGE.md", "CLI.txt"]
+          lines = []
+          for name in names:
+              digest = hashlib.sha256((package / name).read_bytes()).hexdigest()
+              lines.append(f"{digest}  {name}")
+          (package / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          zip_path = Path("dist") / f"{stem}.zip"
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+              for name in names + ["SHA256SUMS"]:
+                  archive.write(package / name, arcname=name)
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          (Path("dist") / f"{stem}.zip.sha256").write_text(
+              f"{digest}  {zip_path.name}\n", encoding="utf-8"
+          )
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: misckiller-dev-${{ matrix.platform }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+
+  publish-dev:
+    name: 幂等发布 dev-latest
+    needs: dev-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: misckiller-dev-*
+          merge-multiple: true
+          path: dist
+      - name: 校验两平台资产
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          for name in ("misckiller-dev-windows-x86_64.zip", "misckiller-dev-linux-x86_64.zip"):
+              checksum = Path("dist") / (name + ".sha256")
+              if not checksum.is_file():
+                  raise SystemExit(f"缺少 {checksum}")
+              lines = [line for line in checksum.read_text().splitlines() if line.strip()]
+              if len(lines) != 1:
+                  raise SystemExit(f"校验文件格式错误: {checksum}")
+              digest, filename = lines[0].split(None, 1)
+              if filename.lstrip("*") != name:
+                  raise SystemExit(f"校验文件名不匹配: {checksum}")
+              if hashlib.sha256((Path("dist") / name).read_bytes()).hexdigest() != digest.lower():
+                  raise SystemExit(f"SHA256 不匹配: {name}")
+          PY
+      - name: 备份并覆盖资产（不删除 tag）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag=dev-latest
+          backup="$RUNNER_TEMP/dev-latest-backup"
+          mkdir -p "$backup"
+          exists=0
+          restore=0
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exists=1
+            restore=1
+            count="$(gh release view "$tag" --json assets --jq '.assets | length')"
+            if [ "$count" -gt 0 ]; then
+              gh release download "$tag" --pattern '*' --clobber --dir "$backup"
+            fi
+          fi
+          rollback() {
+            local code=$?
+            trap - EXIT
+            if [ "$code" -ne 0 ] && [ "$restore" -eq 1 ] && find "$backup" -type f -print -quit | grep -q .; then
+              gh release upload "$tag" "$backup"/* --clobber || true
+            fi
+            exit "$code"
+          }
+          trap rollback EXIT
+          if [ "$exists" -eq 1 ]; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --target "$PUBLISH_SHA" --prerelease --title "dev-latest 循环构建"
+          fi
+          trap - EXIT
