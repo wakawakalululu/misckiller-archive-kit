@@ -216,7 +216,7 @@ pub fn scan_embedded(data: &[u8], exclude: &[(u64, u64)]) -> Vec<CarveHit> {
             }
             match m.name {
                 "zip" | "empty-zip(EOCD)" => {
-                    let span = zip_span(data, abs).map(|(s, e)| (s, e));
+                    let span = zip_span(data, abs);
                     let action = if span.is_some() {
                         "嵌入 zip，EOCD 已界定，建议切出".to_string()
                     } else {
