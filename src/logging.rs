@@ -55,7 +55,7 @@ impl std::io::Write for SharedLogFileWriter<'_> {
         let mut guard = self
             .file
             .lock()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         match guard.as_mut() {
             Some(f) => f.write(buf),
             None => Ok(buf.len()),
@@ -66,7 +66,7 @@ impl std::io::Write for SharedLogFileWriter<'_> {
         let mut guard = self
             .file
             .lock()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         match guard.as_mut() {
             Some(f) => f.flush(),
             None => Ok(()),

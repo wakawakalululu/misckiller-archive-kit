@@ -189,10 +189,9 @@ pub fn extract_with_limits(
     let mut planned = state.clone();
     for plan in plans.iter().filter(|plan| !plan.symlink) {
         let size = if plan.directory { 0 } else { plan.size };
-        planned.account(size, 1, limits).map_err(|error| {
-            state.truncated = true;
-            error
-        })?;
+        planned
+            .account(size, 1, limits)
+            .inspect_err(|_| state.truncated = true)?;
     }
 
     // sevenz-rust2 在头部按所有条目声明值预检，callback 跳过的符号链接也计入。

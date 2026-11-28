@@ -237,14 +237,15 @@ pub struct CrackResult {
     pub dict_size: usize,
 }
 
+type CrackArchiveSlot = Option<(
+    usize,
+    Arc<Vec<u8>>,
+    Result<zip::ZipArchive<Cursor<Vec<u8>>>, String>,
+)>;
+
 thread_local! {
-    static CRACK_ARCHIVE: std::cell::RefCell<
-        Option<(
-            usize,
-            Arc<Vec<u8>>,
-            Result<zip::ZipArchive<Cursor<Vec<u8>>>, String>,
-        )>,
-    > = std::cell::RefCell::new(None);
+    static CRACK_ARCHIVE: std::cell::RefCell<CrackArchiveSlot> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// 线程本地获取/复用 ZipArchive（初始化失败时传 None，不 panic）。
@@ -294,7 +295,7 @@ fn zip_crate_check(data: &Arc<Vec<u8>>, index: usize, expected_crc: Option<u32>,
                 match f.read_to_end(&mut buf) {
                     Ok(_) => {
                         buf.len() as u64 == expected_size
-                            && expected_crc.map_or(true, |crc| crc32(&buf) == crc)
+                            && expected_crc.is_none_or(|crc| crc32(&buf) == crc)
                     }
                     Err(_) => false,
                 }

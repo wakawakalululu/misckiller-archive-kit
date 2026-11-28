@@ -54,14 +54,14 @@ pub struct KeywordHit {
 fn clip(value: &str) -> String {
     if value.chars().count() > 200 {
         let mut s: String = value.chars().take(200).collect();
-        s.push_str("…");
+        s.push('…');
         s
     } else {
         value.to_string()
     }
 }
 
-/// ---------- 编解码工具（无外部依赖） ----------
+// ---------- 编解码工具（无外部依赖） ----------
 
 /// hex 解码（容忍空白；总长为偶数）。
 pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
@@ -248,7 +248,7 @@ pub fn binary_decode_candidates(bits: &str) -> Vec<Vec<u8>> {
     cands
 }
 
-/// ---------- 搜索器 ----------
+// ---------- 搜索器 ----------
 
 /// 关键字搜索引擎：raw 规则 + 解码规则 + 自定义规则。
 pub struct KeywordSearcher {
@@ -341,6 +341,7 @@ impl KeywordSearcher {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_hit(
         &mut self,
         hits: &mut Vec<KeywordHit>,

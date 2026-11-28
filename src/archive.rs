@@ -196,11 +196,10 @@ pub fn unwrap_archive_with_limits(
         }
         ArchiveKind::Other => unreachable!(),
     };
-    let mut report = result.map_err(|error| {
+    let mut report = result.inspect_err(|error| {
         if error.to_string().starts_with("limit exceeded:") {
             state.truncated = true;
         }
-        error
     })?;
     report.kind = kind;
     Ok(report)
@@ -564,7 +563,6 @@ fn verify_zip_candidate(
         .map_err(CandidateError::Fatal)?;
     let mut writer = BudgetedWriter::new(io::sink(), expected_size, &mut state, limits);
     if let Err(error) = io::copy(&mut file, &mut writer) {
-        drop(writer);
         if state.truncated {
             return Err(CandidateError::Fatal(KitError::msg(format!(
                 "limit exceeded during ZIP password verification: {error}"
@@ -581,9 +579,9 @@ fn verify_zip_candidate(
     if writer.written() == expected_size && expected_crc.is_none_or(|crc| writer.crc32() == crc) {
         Ok(true)
     } else {
-        Err(CandidateError::Retryable(KitError::msg(format!(
-            "zip-entry-size: 候选密码解码输出或 CRC32 与声明不一致"
-        ))))
+        Err(CandidateError::Retryable(KitError::msg(
+            "zip-entry-size: 候选密码解码输出或 CRC32 与声明不一致",
+        )))
     }
 }
 
@@ -661,7 +659,7 @@ fn unwrap_zip(
             continue;
         }
 
-        let mut ordered_candidates: Vec<&EntryPassword> = candidates.iter().copied().collect();
+        let mut ordered_candidates: Vec<&EntryPassword> = candidates.to_vec();
         ordered_candidates.sort_by_key(|mapping| match mapping {
             EntryPassword::Entry { name: mapped, .. } if mapped == &name => 0,
             EntryPassword::Archive(_) => 1,

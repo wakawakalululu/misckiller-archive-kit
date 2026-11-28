@@ -298,7 +298,7 @@ fn locate_zip64_record(
     }
     let stored_offset = rd_u64(data, locator_off + 8)?;
     let mut candidates = Vec::new();
-    if let Some(off) = usize::try_from(stored_offset).ok() {
+    if let Ok(off) = usize::try_from(stored_offset) {
         if let Some(mut record) = zip64_record_at(data, off, locator_off) {
             record.stored_offset = stored_offset;
             candidates.push(record);
@@ -627,7 +627,7 @@ fn parse_central_entry(
         crc32: crc,
         compressed_size: csize,
         uncompressed_size: usize_,
-        lfh_offset: archive_base.checked_add(lfh_off).unwrap_or(u64::MAX),
+        lfh_offset: archive_base.saturating_add(lfh_off),
         central_offset: cur as u64,
         data_start: archive_base
             .checked_add(lfh_off)

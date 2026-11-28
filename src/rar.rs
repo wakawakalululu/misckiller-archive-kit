@@ -266,10 +266,9 @@ pub(crate) fn extract_with_password_map(
     let mut planned = state.clone();
     for plan in plans.iter().filter(|plan| !plan.symlink) {
         let size = if plan.directory { 0 } else { plan.size };
-        planned.account(size, 1, limits).map_err(|error| {
-            state.truncated = true;
-            error
-        })?;
+        planned
+            .account(size, 1, limits)
+            .inspect_err(|_| state.truncated = true)?;
     }
 
     if entry_passwords.is_empty() {
@@ -705,12 +704,10 @@ pub(crate) fn reject_special_attributes(member: &ArchiveMember, name: &str) -> K
                 )));
             }
         }
-        AttrSource::Dos => {
-            if member.meta.file_attr & (0x40 | 0x400) != 0 {
-                return Err(KitError::msg(format!(
-                    "unsupported: rar-special-file: {name}"
-                )));
-            }
+        AttrSource::Dos if member.meta.file_attr & (0x40 | 0x400) != 0 => {
+            return Err(KitError::msg(format!(
+                "unsupported: rar-special-file: {name}"
+            )));
         }
         _ => {}
     }
