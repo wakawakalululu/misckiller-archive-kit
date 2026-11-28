@@ -50,8 +50,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$REQUESTED_TAG" =~ ^v[0-9][0-9A-Za-z._+-]*$ ]]; then
-            echo "[release][错误] tag 必须以 v 加数字开头，且只能含字母、数字、点、下划线、加号或连字符。" >&2
+          if [[ ! "$REQUESTED_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "[release][错误] tag 必须是严格 SemVer，例如 v0.2.0。" >&2
             exit 1
           fi
           git check-ref-format "refs/tags/$REQUESTED_TAG"
@@ -61,6 +61,11 @@ jobs:
             exit 1
           fi
           sha="$(git rev-parse "refs/tags/$REQUESTED_TAG^{commit}")"
+          package_version="$(git show "$sha:Cargo.toml" | python3 -c 'import sys,tomllib; print(tomllib.loads(sys.stdin.read())["package"]["version"])')"
+          if [ "$REQUESTED_TAG" != "v$package_version" ]; then
+            echo "[release][错误] tag $REQUESTED_TAG 与提交内 Cargo.toml 版本 v$package_version 不一致。" >&2
+            exit 1
+          fi
           verified="$(gh api "repos/$GH_REPO/commits/$sha" --jq '.verified')"
           if [ "$verified" != "true" ]; then
             echo "[release][错误] commit $sha 未经 GitHub 标记为 verified，拒绝正式发布。" >&2
@@ -203,6 +208,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 检出仓库与全部标签
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: 汇总四平台产物
         uses: actions/download-artifact@v4
         with:
@@ -249,16 +259,81 @@ jobs:
           sha256sum *.zip *.zip.sha256 | LC_ALL=C sort -k2,2 > SHA256SUMS
           sha256sum -c SHA256SUMS
 
-      - name: 创建或更新 GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: 发布前复核 tag 并事务式更新资产
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          current_sha="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          if [ "$current_sha" != "$RELEASE_SHA" ]; then
+            echo "[release][错误] tag 在构建期间被移动：$RELEASE_SHA -> $current_sha" >&2
+            exit 1
+          fi
+
+          backup="$RUNNER_TEMP/release-backup"
+          mkdir -p "$backup"
+          existed=0
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            existed=1
+            gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > "$backup/asset-names.txt"
+            if [ -s "$backup/asset-names.txt" ]; then
+              gh release download "$RELEASE_TAG" --pattern '*' --clobber --dir "$backup"
+            fi
+          fi
+
+          rollback() {
+            local code=$?
+            trap - EXIT
+            if [ "$code" -ne 0 ] && gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              echo "[release][回滚] 上传或复核失败，恢复发布前资产。" >&2
+              local current
+              current="$(mktemp)"
+              gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > "$current" || true
+              while IFS= read -r asset; do
+                [ -n "$asset" ] && gh release delete-asset "$RELEASE_TAG" "$asset" --yes || true
+              done < "$current"
+              if [ "$existed" -eq 1 ] && find "$backup" -maxdepth 1 -type f ! -name 'asset-names.txt' -print -quit | grep -q .; then
+                find "$backup" -maxdepth 1 -type f ! -name 'asset-names.txt' -exec gh release upload "$RELEASE_TAG" {} --clobber \; || \
+                  echo "[release][回滚][警告] 自动恢复失败，请使用 release-rollback artifact。" >&2
+              fi
+            fi
+            exit "$code"
+          }
+          trap rollback EXIT
+
+          if [ "$existed" -eq 1 ]; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --target "$RELEASE_SHA" \
+              --draft --title "$RELEASE_TAG" --generate-notes
+          fi
+
+          verify="$(mktemp -d)"
+          gh release download "$RELEASE_TAG" --pattern '*' --clobber --dir "$verify"
+          (
+            cd "$verify"
+            sha256sum -c SHA256SUMS
+          )
+          expected_count=9
+          actual_count="$(find "$verify" -maxdepth 1 -type f | wc -l)"
+          if [ "$actual_count" -ne "$expected_count" ]; then
+            echo "[release][错误] 远端资产数量异常: $actual_count != $expected_count" >&2
+            exit 1
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          trap - EXIT
+          echo "[release] $RELEASE_TAG 资产与 SHA256 远端复核通过。"
+
+      - name: 发布失败时留存上一批资产
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ needs.validate.outputs.tag }}
-          target_commitish: ${{ needs.validate.outputs.sha }}
-          prerelease: false
-          make_latest: true
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/*.zip
-            dist/*.zip.sha256
-            dist/SHA256SUMS
+          name: release-rollback-${{ github.run_id }}
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/release-backup/*
+          retention-days: 7

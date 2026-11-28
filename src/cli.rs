@@ -124,9 +124,9 @@ pub enum Command {
         max_entries: u64,
     },
 
-    /// 解包 ZIP；真加密归档先按字典爆破，再递归解包嵌套 ZIP。
+    /// 解包 ZIP/RAR/7z；真加密归档先按字典爆破，再递归解包嵌套归档。
     Unwrap {
-        /// 目标 ZIP 文件。
+        /// 目标 ZIP/RAR/7z 文件。
         file: PathBuf,
         /// 追加外部密码字典。
         #[arg(long, value_name = "PATH")]

@@ -368,6 +368,7 @@ pub fn format_scan_table(entries: &[ScanEntry]) -> String {
 pub fn scan_cmd(dir: &Path, max_size: Option<u64>) -> KitResult<CmdOutcome> {
     let limit = max_size.unwrap_or(DEFAULT_MAX_SIZE);
     let (entries, errors) = scan_dir_with_errors(dir, limit)?;
+    let operation_failed = !errors.is_empty();
     if entries.is_empty() {
         tracing::warn!(
             "目录 {} 未发现任何压缩包（max_size={}）",
@@ -380,7 +381,11 @@ pub fn scan_cmd(dir: &Path, max_size: Option<u64>) -> KitResult<CmdOutcome> {
                 "found": 0,
                 "errors": errors,
             })),
-            crate::EXIT_NO_ARCHIVE,
+            if operation_failed {
+                crate::EXIT_FIX_FAILED
+            } else {
+                crate::EXIT_NO_ARCHIVE
+            },
         ));
     }
 
@@ -417,5 +422,12 @@ pub fn scan_cmd(dir: &Path, max_size: Option<u64>) -> KitResult<CmdOutcome> {
             "by": e.by,
         }));
     }
-    Ok(CmdOutcome::new(report, crate::EXIT_OK))
+    Ok(CmdOutcome::new(
+        report,
+        if operation_failed {
+            crate::EXIT_FIX_FAILED
+        } else {
+            crate::EXIT_OK
+        },
+    ))
 }

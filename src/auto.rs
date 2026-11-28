@@ -56,6 +56,7 @@ struct Pipeline {
     state: UnwrapState,
     report: Report,
     errors: Vec<String>,
+    operation_failed: bool,
     fix_failed: bool,
     crack_missing: bool,
     fixed: usize,
@@ -93,6 +94,7 @@ impl Pipeline {
             state: UnwrapState::default(),
             report: Report::new("auto"),
             errors: Vec::new(),
+            operation_failed: false,
             fix_failed: false,
             crack_missing: false,
             fixed: 0,
@@ -123,6 +125,15 @@ impl Pipeline {
     }
 
     fn error(&mut self, stage: &str, message: impl Into<String>) {
+        self.operation_failed = true;
+        self.record_error(stage, message);
+    }
+
+    fn password_error(&mut self, stage: &str, message: impl Into<String>) {
+        self.record_error(stage, message);
+    }
+
+    fn record_error(&mut self, stage: &str, message: impl Into<String>) {
         let message = message.into();
         tracing::error!("[{stage}] {message}");
         self.errors.push(message.clone());
@@ -250,7 +261,6 @@ impl Pipeline {
         let result = match archive::crack_archive(&task.path, self.dict.as_deref(), self.threads) {
             Ok(result) => result,
             Err(error) => {
-                self.crack_missing = true;
                 self.error("crack", format!("爆破 {}: {error}", task.path.display()));
                 return Vec::new();
             }
@@ -258,7 +268,7 @@ impl Pipeline {
         for warning in &result.warnings {
             if warning.starts_with("unsupported:") {
                 self.crack_missing = true;
-                self.error("crack", format!("{}: {warning}", task.path.display()));
+                self.password_error("crack", format!("{}: {warning}", task.path.display()));
             } else {
                 self.warning("crack", format!("{}: {warning}", task.path.display()));
             }
@@ -275,7 +285,6 @@ impl Pipeline {
                 EntryPasswordStatus::Plaintext => {}
                 EntryPasswordStatus::Cracked => {
                     let Some(password) = &entry.password else {
-                        self.crack_missing = true;
                         self.error(
                             "crack",
                             format!(
@@ -305,7 +314,7 @@ impl Pipeline {
                 }
                 EntryPasswordStatus::NotFound => {
                     self.crack_missing = true;
-                    self.error(
+                    self.password_error(
                         "crack",
                         format!(
                             "{} 的条目 {} 未找到密码{}",
@@ -321,7 +330,7 @@ impl Pipeline {
                 }
                 EntryPasswordStatus::Unsupported => {
                     self.crack_missing = true;
-                    self.error(
+                    self.password_error(
                         "crack",
                         format!(
                             "{} 的条目 {} 不支持当前密码模型{}",
@@ -367,6 +376,16 @@ impl Pipeline {
         passwords
     }
 
+    fn record_unwrap_error(&mut self, task: &ArchiveTask, error: String) {
+        let message = format!("解包 {}: {error}", task.path.display());
+        if is_header_password_inspection_error(&error) {
+            self.crack_missing = true;
+            self.password_error("unwrap", message);
+        } else {
+            self.error("unwrap", message);
+        }
+    }
+
     fn unwrap_task(&mut self, task: &ArchiveTask, passwords: &[EntryPassword]) {
         if task.depth >= self.limits.max_depth {
             self.error(
@@ -409,7 +428,7 @@ impl Pipeline {
         ) {
             Ok(report) => report,
             Err(error) => {
-                self.error("unwrap", format!("解包 {}: {error}", task.path.display()));
+                self.record_unwrap_error(task, error.to_string());
                 return;
             }
         };
@@ -430,7 +449,6 @@ impl Pipeline {
             match result.status {
                 EntryPasswordStatus::Plaintext | EntryPasswordStatus::Cracked => {
                     if result.status == EntryPasswordStatus::Cracked && result.password.is_none() {
-                        self.crack_missing = true;
                         self.error(
                             "unwrap",
                             format!(
@@ -443,7 +461,7 @@ impl Pipeline {
                 }
                 EntryPasswordStatus::NotFound => {
                     self.crack_missing = true;
-                    self.error(
+                    self.password_error(
                         "unwrap",
                         format!(
                             "{} 的条目 {} 解包时无可用密码{}",
@@ -459,7 +477,7 @@ impl Pipeline {
                 }
                 EntryPasswordStatus::Unsupported => {
                     self.crack_missing = true;
-                    self.error(
+                    self.password_error(
                         "unwrap",
                         format!(
                             "{} 的条目 {} 不支持当前密码模型{}",
@@ -479,7 +497,7 @@ impl Pipeline {
             let message = format!("{}: {warning}", task.path.display());
             if warning.contains("无可用密码") {
                 self.crack_missing = true;
-                self.error("unwrap", message);
+                self.password_error("unwrap", message);
             } else {
                 self.warning("unwrap", message);
             }
@@ -814,6 +832,12 @@ fn effective_threads(threads: usize) -> usize {
     }
 }
 
+/// 无密码 inspect 对加密头部的限制可由后续字典爆破恢复，不应提前判失败。
+fn is_header_password_inspection_error(error: &str) -> bool {
+    error.contains("unsupported: rar-header-encryption")
+        || error.contains("unsupported: sevenz-header-encryption")
+}
+
 /// 每次运行使用独立工作目录，避免历史产物被再次扫描或覆盖。
 fn unique_run_dir(root: &Path) -> KitResult<PathBuf> {
     let work = root.join("_misckiller_work");
@@ -931,11 +955,16 @@ pub fn auto_run_with_options(
                 "found": 0,
                 "errors": pipeline.errors,
             });
-            return Ok(CmdOutcome::new(report, crate::EXIT_NO_ARCHIVE));
+            return Ok(CmdOutcome::new(report, crate::EXIT_FIX_FAILED));
         }
     };
     for error in scan_errors {
-        pipeline.error("scan", error);
+        // 加密头部必须先在阶段 4 验证密码；扫描阶段的预期限制不是致命错误。
+        if is_header_password_inspection_error(&error) {
+            pipeline.warning("scan", error);
+        } else {
+            pipeline.error("scan", error);
+        }
     }
     let mut archives = Vec::new();
     for entry in entries {
@@ -1043,7 +1072,8 @@ pub fn auto_run_with_options(
     pipeline.stage(7, "关键字搜索");
     let hits = pipeline.search_keywords(patterns);
 
-    let exit_code = if pipeline.fix_failed {
+    let exit_code = if pipeline.fix_failed || pipeline.operation_failed || pipeline.state.truncated
+    {
         crate::EXIT_FIX_FAILED
     } else if pipeline.crack_missing {
         crate::EXIT_CRACK_FAILED
@@ -1106,4 +1136,46 @@ pub fn auto_cmd(
         return Err(KitError::msg(format!("{} 不是目录", root.display())));
     }
     auto_run(&root, dict, patterns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_header_unwrap_errors_remain_password_failures() {
+        let limits = UnwrapLimits::default();
+        let mut pipeline = Pipeline::new(Path::new("."), PathBuf::from("."), None, 1, &limits);
+        let task = ArchiveTask {
+            path: PathBuf::from("inner.7z"),
+            depth: 1,
+            archive: PathBuf::from("inner.7z"),
+        };
+
+        pipeline.record_unwrap_error(
+            &task,
+            "unsupported: sevenz-header-encryption: 无可用密码".to_string(),
+        );
+
+        assert!(!pipeline.operation_failed);
+        assert!(pipeline.crack_missing);
+        assert_eq!(pipeline.errors.len(), 1);
+        assert!(pipeline.errors[0].contains("inner.7z"));
+    }
+
+    #[test]
+    fn malformed_nested_archive_unwrap_errors_are_operation_failures() {
+        let limits = UnwrapLimits::default();
+        let mut pipeline = Pipeline::new(Path::new("."), PathBuf::from("."), None, 1, &limits);
+        let task = ArchiveTask {
+            path: PathBuf::from("inner.zip"),
+            depth: 1,
+            archive: PathBuf::from("inner.zip"),
+        };
+
+        pipeline.record_unwrap_error(&task, "zip 解析失败".to_string());
+
+        assert!(pipeline.operation_failed);
+        assert!(!pipeline.crack_missing);
+    }
 }

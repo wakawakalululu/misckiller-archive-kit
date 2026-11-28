@@ -2,7 +2,7 @@
 
 **MiscKiller** 是面向 CTF Misc 的 Rust 压缩包工具：ZIP 伪加密检测/按位修复、ZipCrypto/WinZip AES 字典爆破、嵌入载荷雕刻、递归解包与关键字多编码搜索。
 
-Cargo 包名为 `misckiller-archive-kit`，二进制名为 `misckiller`，使用 Rust 2021。当前源码包含统一归档层与 RAR/7z 后端的阶段性文件，但**尚未接入库入口和 CLI**；现阶段可执行流程仍以 ZIP 为主。所有编译、Clippy、测试与发布均为 **CI 待验证**，本地严禁执行 `cargo check/clippy/test/build`。
+Cargo 包名为 `misckiller-archive-kit`，二进制名为 `misckiller`，使用 Rust 2021。统一归档层与原生 RAR/7z 后端已接入库入口和 CLI 的 `unwrap`/`auto`/`carve` 路径；整个 0.2.0 行为仍为 **CI 待验证**，本地严禁执行 `cargo check/clippy/test/build`。
 
 ## 五分钟上手
 
@@ -50,7 +50,7 @@ misckiller search . --pattern 'NSSCTF\{.*?\}'
 misckiller --json auto D:\ctf\misc1 > report.json 2> run.stderr.log
 ```
 
-无子命令时默认执行 `auto` 当前目录。`auto` 当前只接入 ZIP 修复、单归档密码结果与递归 ZIP 解包；RAR/7z 会被识别并记录为 `external_archive`，不会自动解包。
+无子命令时默认执行 `auto` 当前目录。`auto` 按扫描→修复→字典爆破→原生解包→carve→关键字搜索串联 ZIP/RAR/7z：伪加密修复仍是 ZIP 专属，RAR/7z 走归档级密码模型；嵌套产物三种格式均继续递归解包。整条链路 CI 待验证。
 
 ## 子命令速查
 
@@ -62,27 +62,27 @@ misckiller --json auto D:\ctf\misc1 > report.json 2> run.stderr.log
 | `fake <FILE>` | 中央目录 bit0 置位，默认写副本 | `--in-place` |
 | `crack <FILE>` | ZIP 逐条目字典爆破与验证 | `--dict PATH`、`--threads N` |
 | `carve <FILE>` | 嵌入分离、字节反向、hex/base64 恢复 | `--out DIR`、`--deep` |
-| `auto [DIR]` | 扫描→修复→爆破→解包→carve→搜索 | `--dict PATH`；护栏参数暂只接受默认值 |
-| `unwrap <FILE>` | 当前仅递归解包 ZIP | 字典、线程、深度、输出 MiB、条目数 |
+| `auto [DIR]` | 扫描→修复→爆破→解包→carve→搜索 | `--dict PATH`、`--threads N`、深度/输出 MiB/条目数护栏 |
+| `unwrap <FILE>` | 递归解包 ZIP/RAR/7z | 字典、线程、深度、输出 MiB、条目数 |
 | `search [DIR]` | 目录关键字 raw/解码搜索 | 全局 `--pattern REGEX` |
 
 全局参数：`--json`、`--log PATH`、可重复的 `--pattern REGEX`。完整契约见 [USAGE](docs/USAGE.md) 与 [CLI 集成](docs/CLI.md)。
 
 ## 能力矩阵
 
-“已接入”表示当前 CLI 有可达实现，不代表已经通过本地编译或 CI 测试；“阶段性”表示源码存在但尚未接线。
+“已接入”表示当前 CLI 有可达实现，不代表已经通过本地编译或 CI 测试；“已接线”表示代码路径已连通、等待 CI 验证。
 
 | 能力 | ZIP | RAR | 7z | 当前状态/边界 |
 | --- | --- | --- | --- | --- |
 | 魔数/扩展名识别 | 已接入 | 已接入 | 已接入 | `scan`/`carve` 可识别；ZIP 可进一步解析条目 |
 | 伪加密检测/修复/制造 | 已接入 | 不适用 | 不适用 | 仅 ZIP bit0；布局不唯一时拒绝写偏移 |
-| 真实加密字典爆破 | 已接入 | 未接入 CLI | 未接入 CLI | ZIP 逐条目结果已实现；任一文件条目 `not_found` 返回 3，否则返回 0 |
+| 真实加密字典爆破 | 已接入 | 已接线 | 已接线 | 独立 `crack` 仅 ZIP 逐条目；RAR/7z 归档级密码在 `unwrap`/`auto` 生效；任一文件条目 `not_found` 返回 3 |
 | WinZip AES | 已实现路径 | 不适用 | 不适用 | 依赖 zip crate 路径，CI 待验证 |
-| 递归解包 | 已接入 | 未接入 CLI | 未接入 CLI | 当前 `unwrap`/`auto` 为 ZIP；RAR/7z 报 `external_archive` |
-| 统一限额后端 | 阶段性 | 阶段性 | 阶段性 | `archive.rs`/`limits.rs` 存在，但尚未由 `lib.rs` 导出 |
-| 嵌入 carve | 已接入 | 可识别载荷 | 可识别载荷 | 切出后只有 ZIP 会继续自动解包 |
+| 递归解包 | 已接入 | 已接线 | 已接线 | `unwrap`/`auto` 原生解包三种格式，CI 待验证 |
+| 统一限额后端 | 已接入 | 已接入 | 已接入 | `archive.rs`/`limits.rs` 已由 `lib.rs` 导出，`unwrap`/`auto`/`carve` 共享限额 |
+| 嵌入 carve | 已接入 | 已接线 | 已接线 | 切出后 ZIP/RAR/7z 均继续递归解包 |
 | 多卷归档 | 未实现 | 未实现 | 未实现 | 必须使用外部工具或等待后续实现 |
-| 原生 RAR/7z 解包 | 不适用 | 阶段性 | 阶段性 | 依赖与模块导出未完成，不能声称可用 |
+| 原生 RAR/7z 解包 | 不适用 | 已接线 | 已接线 | 依赖 `rars`/`sevenz-rust2`，不调用外部工具；CI 待验证 |
 
 ## JSON、stdout/stderr 与退出码
 
@@ -110,7 +110,7 @@ schema_version / command / ok / summary / items / errors / duration_ms
 
 - `fix`/`fake` 默认写 `.fixed.zip`/`.fake.zip` 副本；`--in-place` 才会修改原文件。签名容器（APK/JAR/OOXML 等）修改后可能失去签名有效性。
 - ZIP 写偏移前要求布局唯一，并验证 `PK\x03\x04`/`PK\x01\x02` 签名；SFX/prefix ZIP 会计算归档基址。无法唯一确定时拒绝危险写入。
-- 当前递归 ZIP 解包默认限制深度 8、累计输出 512 MiB、条目 10000；路径会移除 `..`、盘符等危险段，并跳过符号链接。该实现不是完整沙箱，仍应只在隔离副本目录处理不可信样本。
+- 当前递归解包（ZIP/RAR/7z）默认限制深度 8、累计输出 512 MiB、条目 10000；路径会移除 `..`、盘符等危险段，并跳过符号链接。该实现不是完整沙箱，仍应只在隔离副本目录处理不可信样本。
 - `scan`、`search` 和 `auto` 默认跳过超过 200 MiB 的文件；目录遍历深度受限。大文件、特殊文件、编码异常或损坏结构可能被跳过或报告失败。
 - 字典爆破不保证成功，复杂密码需要外部字典与时间预算；AES 和普通压缩路径不等同于 ZipCrypto 快速通道。
 - 关键字搜索会产生误报/漏报；hex/base64/decimal/binary 等解码是启发式恢复，不保证还原任意编码。
@@ -138,7 +138,7 @@ schema_version / command / ok / summary / items / errors / duration_ms
 
 ## 常见问题
 
-**为什么 RAR/7z 只识别不解包？** 当前 CLI 尚未接通统一归档后端；这是明确的未完成项，不是“已经支持但速度慢”。
+**RAR/7z 的支持到什么程度？** `unwrap`/`auto` 已原生接入 RAR/7z 解包与归档级密码爆破，不调用外部 `unrar`/`7z`；伪加密修复仍是 ZIP 专属。该链路为 CI 待验证，多卷、损坏包与头部加密混合场景不保证支持。
 
 **为什么 `PRECHECK OK` 不是测试通过？** precheck 只做分支保护、diff、`cargo fmt --check` 和 Python 静态检查。编译、Clippy、测试只在 GitHub Actions 的 quality job 执行。
 

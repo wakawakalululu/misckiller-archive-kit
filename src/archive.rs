@@ -5,13 +5,19 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use crate::limits::{UnwrapLimits, UnwrapState};
+use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
+
 use crate::rar;
 use crate::sevenz;
 use crate::{KitError, KitResult};
 
 pub use crate::limits::{UnwrapLimits, UnwrapState};
 pub use crate::limits::{UnwrapLimits as Limits, UnwrapState as State};
+
+// ZIP 解码器内存远小于 RAR/7z，但仍限制并发候选数，避免字典爆破时无限放大内存。
+const MAX_ZIP_CANDIDATE_WORKERS: usize = 4;
+const CANDIDATE_CHUNK_MULTIPLIER: usize = 4;
 
 /// 统一归档类型；未知文件不会被静默交给某个解码器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,7 +186,7 @@ pub fn unwrap_archive_with_limits(
         ArchiveKind::SevenZ => {
             if passwords
                 .iter()
-                .any(EntryPassword::entry_password.is_some())
+                .any(|value| value.entry_password().is_some())
             {
                 return Err(KitError::msg(
                     "unsupported: sevenz-per-entry-password: 7z 使用归档级密码，不支持逐条目不同密码",
@@ -228,8 +234,9 @@ fn dictionary(dict: Option<&Path>) -> KitResult<Vec<String>> {
 
 /// 统一字典爆破。RAR/7z 为归档级模型；ZIP 按条目独立验证。
 ///
-/// `threads` 为零会被拒绝。为避免每个候选同时打开解码器并放大内存，当前实现
-/// 采用确定性的串行验证；该参数保留给计划中的并发调度层。
+/// `threads` 为零会被拒绝。ZIP 候选验证使用有界 Rayon 并行，并按字典顺序归并结果；
+/// RAR/7z 候选验证保持串行，因为其内存限额约束单次解码器而非进程总内存，并行会
+/// 成倍放大 dictionary/workspace 预算。
 pub fn crack_archive(
     path: &Path,
     dict: Option<&Path>,
@@ -240,21 +247,31 @@ pub fn crack_archive(
     }
     let kind = detect_archive(path)?;
     let candidates = dictionary(dict)?;
+    let candidate_pool = match kind {
+        ArchiveKind::Zip if threads > 1 && candidates.len() > 1 => Some(
+            ThreadPoolBuilder::new()
+                .num_threads(threads.min(MAX_ZIP_CANDIDATE_WORKERS).min(candidates.len()))
+                .build()
+                .map_err(|error| KitError::msg(error.to_string()))?,
+        ),
+        _ => None,
+    };
     let mut result = ArchiveCrackResult {
         kind,
         ..ArchiveCrackResult::default()
     };
     match kind {
-        ArchiveKind::Zip => crack_zip(path, &candidates, &mut result)?,
-        ArchiveKind::Rar => crack_rar(path, &candidates, &mut result)?,
+        ArchiveKind::Zip => crack_zip(path, &candidates, &mut result, candidate_pool.as_ref())?,
+        ArchiveKind::Rar => crack_rar(path, &candidates, &mut result, candidate_pool.as_ref())?,
         ArchiveKind::SevenZ => match sevenz::inspect(path) {
             Ok(info) => {
                 if info.encrypted {
-                    for candidate in &candidates {
-                        if sevenz::try_password(path, candidate)? {
-                            result.archive_password = Some(candidate.clone());
-                            break;
-                        }
+                    if let Some(candidate) =
+                        find_candidate(candidate_pool.as_ref(), &candidates, |candidate| {
+                            sevenz::try_password(path, candidate).map_err(CandidateError::Fatal)
+                        })?
+                    {
+                        result.archive_password = Some(candidate);
                     }
                 }
                 for entry in info.entries {
@@ -283,14 +300,16 @@ pub fn crack_archive(
                     .to_string()
                     .starts_with("unsupported: sevenz-header-encryption") =>
             {
-                for candidate in &candidates {
-                    if sevenz::try_password(path, candidate)? {
-                        result.archive_password = Some(candidate.clone());
-                        result
-                            .warnings
-                            .push("头部加密 7z 已验证密码，但条目名不可见".into());
-                        return Ok(result);
-                    }
+                if let Some(candidate) =
+                    find_candidate(candidate_pool.as_ref(), &candidates, |candidate| {
+                        sevenz::try_password(path, candidate).map_err(CandidateError::Fatal)
+                    })?
+                {
+                    result.archive_password = Some(candidate);
+                    result
+                        .warnings
+                        .push("头部加密 7z 已验证密码，但条目名不可见".into());
+                    return Ok(result);
                 }
                 result
                     .warnings
@@ -303,7 +322,12 @@ pub fn crack_archive(
     Ok(result)
 }
 
-fn crack_rar(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult) -> KitResult<()> {
+fn crack_rar(
+    path: &Path,
+    candidates: &[String],
+    result: &mut ArchiveCrackResult,
+    candidate_pool: Option<&ThreadPool>,
+) -> KitResult<()> {
     let info = match rar::inspect(path) {
         Ok(info) => info,
         Err(error)
@@ -311,14 +335,14 @@ fn crack_rar(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult
                 .to_string()
                 .starts_with("unsupported: rar-header-encryption") =>
         {
-            for candidate in candidates {
-                if rar::try_password(path, candidate)? {
-                    result.archive_password = Some(candidate.clone());
-                    result
-                        .warnings
-                        .push("头部加密 RAR 已验证密码，但条目名不可见".into());
-                    return Ok(());
-                }
+            if let Some(candidate) = find_candidate(candidate_pool, candidates, |candidate| {
+                rar::try_password(path, candidate).map_err(CandidateError::Fatal)
+            })? {
+                result.archive_password = Some(candidate);
+                result
+                    .warnings
+                    .push("头部加密 RAR 已验证密码，但条目名不可见".into());
+                return Ok(());
             }
             result
                 .warnings
@@ -331,12 +355,9 @@ fn crack_rar(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult
     let encrypted_count = info.encrypted_entry_count;
     let mut uniform_password = None;
     if encrypted_count != 0 {
-        for candidate in candidates {
-            if rar::try_password(path, candidate)? {
-                uniform_password = Some(candidate.clone());
-                break;
-            }
-        }
+        uniform_password = find_candidate(candidate_pool, candidates, |candidate| {
+            rar::try_password(path, candidate).map_err(CandidateError::Fatal)
+        })?;
     }
 
     let solid_mixed_unsupported = uniform_password.is_none() && info.solid && encrypted_count > 1;
@@ -360,13 +381,9 @@ fn crack_rar(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult
             found.push(None);
             continue;
         }
-        let mut selected = None;
-        for candidate in candidates {
-            if rar::try_entry_password(path, index, candidate)? {
-                selected = Some(candidate.clone());
-                break;
-            }
-        }
+        let selected = find_candidate(candidate_pool, candidates, |candidate| {
+            rar::try_entry_password(path, index, candidate).map_err(CandidateError::Fatal)
+        })?;
         found.push(selected);
     }
 
@@ -407,7 +424,12 @@ fn crack_rar(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult
     Ok(())
 }
 
-fn crack_zip(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult) -> KitResult<()> {
+fn crack_zip(
+    path: &Path,
+    candidates: &[String],
+    result: &mut ArchiveCrackResult,
+    candidate_pool: Option<&ThreadPool>,
+) -> KitResult<()> {
     let archive = zip::ZipArchive::new(File::open(path)?)?;
     let mut found_passwords = Vec::new();
     for index in 0..archive.len() {
@@ -427,32 +449,11 @@ fn crack_zip(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult
             continue;
         }
 
-        let mut found = None;
-        let mut integrity_error = None;
-        for candidate in candidates {
-            match verify_zip_candidate(path, index, candidate, &UnwrapLimits::default()) {
-                Ok(true) => {
-                    found = Some(candidate.clone());
-                    break;
-                }
-                Ok(false) => {}
-                Err(ZipCandidateError::Fatal(error)) => return Err(error),
-                Err(ZipCandidateError::Retryable(error)) => {
-                    // 错误密码可能通过单字节头校验，随后在 CRC/解压阶段失败。
-                    // 它只淘汰当前候选；所有候选都失败后才升级为完整性错误。
-                    if integrity_error.is_none() {
-                        integrity_error = Some(error);
-                    }
-                }
-            }
-        }
-        if found.is_none() {
-            if let Some(error) = integrity_error {
-                return Err(error);
-            }
-        }
-        // 非密码错误（损坏、CRC、限额或不支持的压缩方法）必须向上传播，
-        // 不能继续尝试候选后把归档级故障误报为“密码未找到”。
+        let found = find_candidate(candidate_pool, candidates, |candidate| {
+            verify_zip_candidate(path, index, candidate, &UnwrapLimits::default())
+        })?;
+        // 非密码错误（损坏、CRC、限额或不支持的压缩方法）由 find_candidate
+        // 按字典顺序保留并传播，不会误报为“密码未找到”。
         result.entries.push(EntryPasswordResult {
             entry: name,
             password: found.clone(),
@@ -483,9 +484,60 @@ fn crack_zip(path: &Path, candidates: &[String], result: &mut ArchiveCrackResult
     Ok(result)
 }
 
-enum ZipCandidateError {
+enum CandidateError {
     Fatal(KitError),
     Retryable(KitError),
+}
+
+/// 按字典顺序选择首个成功候选；并行仅发生在有界 chunk 内，且不会让后续 chunk
+/// 在已得到确定性结果后继续执行。错误按串行语义归并：按顺序扫描 chunk 结果，
+/// 首个成功之前的 Fatal 返回，Retryable 仅在没有任何成功候选时升级。
+fn find_candidate<F>(
+    pool: Option<&ThreadPool>,
+    candidates: &[String],
+    verify: F,
+) -> KitResult<Option<String>>
+where
+    F: Fn(&str) -> Result<bool, CandidateError> + Sync,
+{
+    let chunk_size = pool
+        .map(|pool| {
+            pool.num_threads()
+                .saturating_mul(CANDIDATE_CHUNK_MULTIPLIER)
+        })
+        .unwrap_or(1)
+        .max(1);
+    let mut integrity_error = None;
+    for chunk in candidates.chunks(chunk_size) {
+        let outcomes: Vec<(&String, Result<bool, CandidateError>)> = match pool {
+            Some(pool) => pool.install(|| {
+                chunk
+                    .par_iter()
+                    .map(|candidate| (candidate, verify(candidate)))
+                    .collect()
+            }),
+            None => chunk
+                .iter()
+                .map(|candidate| (candidate, verify(candidate)))
+                .collect(),
+        };
+        for (candidate, outcome) in outcomes {
+            match outcome {
+                Ok(true) => return Ok(Some(candidate.clone())),
+                Ok(false) => {}
+                Err(CandidateError::Fatal(error)) => return Err(error),
+                Err(CandidateError::Retryable(error)) => {
+                    if integrity_error.is_none() {
+                        integrity_error = Some(error);
+                    }
+                }
+            }
+        }
+    }
+    match integrity_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
 }
 
 fn verify_zip_candidate(
@@ -493,41 +545,46 @@ fn verify_zip_candidate(
     index: usize,
     password: &str,
     limits: &UnwrapLimits,
-) -> Result<bool, ZipCandidateError> {
-    let file = File::open(path).map_err(|error| ZipCandidateError::Fatal(error.into()))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|error| ZipCandidateError::Fatal(map_zip_error(error)))?;
+) -> Result<bool, CandidateError> {
+    let file = File::open(path).map_err(|error| CandidateError::Fatal(error.into()))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|error| CandidateError::Fatal(map_zip_error(error)))?;
     let mut file = match archive.by_index_decrypt(index, password.as_bytes()) {
         Ok(file) => file,
         Err(zip::result::ZipError::InvalidPassword) => return Ok(false),
-        Err(error) => return Err(ZipCandidateError::Fatal(map_zip_error(error))),
+        Err(error) => return Err(CandidateError::Fatal(map_zip_error(error))),
     };
-    let expected_crc = file.crc32();
+    let crc = file.crc32();
+    let expected_crc = if file.is_aes() && crc == 0 {
+        None
+    } else {
+        Some(crc)
+    };
     let expected_size = file.size();
     let mut state = UnwrapState::default();
     state
         .reserve(expected_size, 1, limits)
-        .map_err(ZipCandidateError::Fatal)?;
+        .map_err(CandidateError::Fatal)?;
     let mut writer = BudgetedWriter::new(io::sink(), expected_size, &mut state, limits);
     if let Err(error) = io::copy(&mut file, &mut writer) {
         drop(writer);
         if state.truncated {
-            return Err(ZipCandidateError::Fatal(KitError::msg(format!(
+            return Err(CandidateError::Fatal(KitError::msg(format!(
                 "limit exceeded during ZIP password verification: {error}"
             ))));
         }
         if is_zip_password_io_error(&error) {
             return Ok(false);
         }
-        return Err(ZipCandidateError::Retryable(error.into()));
+        return Err(CandidateError::Retryable(error.into()));
     }
     writer
         .flush()
-        .map_err(|error| ZipCandidateError::Fatal(error.into()))?;
-    if writer.written() == expected_size && writer.crc32() == expected_crc {
+        .map_err(|error| CandidateError::Fatal(error.into()))?;
+    if writer.written() == expected_size && expected_crc.is_none_or(|crc| writer.crc32() == crc) {
         Ok(true)
     } else {
-        Err(ZipCandidateError::Retryable(KitError::msg(format!(
+        Err(CandidateError::Retryable(KitError::msg(format!(
             "zip-entry-size: 候选密码解码输出或 CRC32 与声明不一致"
         ))))
     }
@@ -589,23 +646,15 @@ fn unwrap_zip(
             let expected_crc = meta.crc32();
             state.reserve(size, 1, limits)?;
             let target = prepare_destination(dest, &name, false)?;
-            let output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(target)?;
-            let mut writer = BudgetedWriter::new(output, size, state, limits);
-            io::copy(
+            write_zip_entry(
                 &mut archive.by_index(index).map_err(map_zip_error)?,
-                &mut writer,
+                &target,
+                &name,
+                size,
+                Some(expected_crc),
+                state,
+                limits,
             )?;
-            writer.flush()?;
-            if writer.written() != size || writer.crc32() != expected_crc {
-                return Err(KitError::msg(format!(
-                    "zip-entry-size: {name} 实际输出或 CRC32 与声明不一致"
-                )));
-            }
-            drop(writer);
-            state.account(0, 1, limits)?;
             password_results.push(EntryPasswordResult {
                 entry: name,
                 password: None,
@@ -641,8 +690,8 @@ fn unwrap_zip(
                     break;
                 }
                 Ok(false) => {}
-                Err(ZipCandidateError::Fatal(error)) => return Err(error),
-                Err(ZipCandidateError::Retryable(error)) => {
+                Err(CandidateError::Fatal(error)) => return Err(error),
+                Err(CandidateError::Retryable(error)) => {
                     if integrity_error.is_none() {
                         integrity_error = Some(error);
                     }
@@ -692,23 +741,15 @@ fn unwrap_zip(
             continue;
         }
         let size = file.size();
-        let expected_crc = file.crc32();
+        let crc = file.crc32();
+        let expected_crc = if file.is_aes() && crc == 0 {
+            None
+        } else {
+            Some(crc)
+        };
         state.reserve(size, 1, limits)?;
         let target = prepare_destination(dest, &name, false)?;
-        let output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(target)?;
-        let mut writer = BudgetedWriter::new(output, size, state, limits);
-        io::copy(&mut file, &mut writer)?;
-        writer.flush()?;
-        if writer.written() != size || writer.crc32() != expected_crc {
-            return Err(KitError::msg(format!(
-                "zip-entry-size: {name} 实际输出或 CRC32 与声明不一致"
-            )));
-        }
-        drop(writer);
-        state.account(0, 1, limits)?;
+        write_zip_entry(&mut file, &target, &name, size, expected_crc, state, limits)?;
         password_results.push(EntryPasswordResult {
             entry: name,
             password: Some(password.to_string()),
@@ -721,6 +762,42 @@ fn unwrap_zip(
     report.warnings = warnings;
     report.password_results = password_results;
     Ok(report)
+}
+
+fn write_zip_entry<R: Read>(
+    reader: &mut R,
+    target: &Path,
+    name: &str,
+    size: u64,
+    expected_crc: Option<u32>,
+    state: &mut UnwrapState,
+    limits: &UnwrapLimits,
+) -> KitResult<()> {
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    let result = (|| -> KitResult<()> {
+        let mut writer = BudgetedWriter::new(output, size, state, limits);
+        io::copy(reader, &mut writer)?;
+        writer.flush()?;
+        if writer.written() != size || expected_crc.is_some_and(|crc| writer.crc32() != crc) {
+            return Err(KitError::msg(format!(
+                "zip-entry-size: {name} 实际输出或 CRC32 与声明不一致"
+            )));
+        }
+        drop(writer);
+        state.account(0, 1, limits)
+    })();
+    if let Err(error) = result {
+        if let Err(cleanup_error) = fs::remove_file(target) {
+            return Err(KitError::msg(format!(
+                "{error}; 清理失败条目 {name} 时发生错误: {cleanup_error}"
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn reject_special_zip(

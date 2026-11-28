@@ -1,6 +1,6 @@
 [package]
 name = "misckiller-archive-kit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.93"
 description = "MiscKiller archive kit: zip pseudo-encryption detect/fix, ZipCrypto password crack, archive carving and CTF keyword search"

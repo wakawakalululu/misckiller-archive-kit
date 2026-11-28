@@ -34,7 +34,7 @@ pub struct UnwrapOutcome {
     pub external_tools: Vec<String>,
     /// 护栏状态快照。
     pub state: UnwrapState,
-    /// 不支持的格式、读取/解包错误与限额停止原因；不再静默丢弃。
+    /// 不支持的格式、密码失败、读取/解包错误与限额停止原因；非致命告警不计入错误。
     pub errors: Vec<String>,
 }
 
@@ -64,12 +64,21 @@ pub struct CarveOutcome {
     pub reversed: Option<PathBuf>,
     /// 解码恢复产物。
     pub decoded: Vec<PathBuf>,
+    /// 递归解包/读取产物时的密码失败、操作错误与限额停止原因。
+    pub errors: Vec<String>,
+    /// 递归解包是否触发共享输出限额。
+    pub truncated: bool,
 }
 
 impl CarveOutcome {
     /// 是否发现任何内容。
     pub fn is_empty(&self) -> bool {
         self.carved_files.is_empty() && self.reversed.is_none() && self.decoded.is_empty()
+    }
+
+    fn absorb_unwrap(&mut self, unwrap: &UnwrapOutcome) {
+        self.errors.extend(unwrap.errors.iter().cloned());
+        self.truncated |= unwrap.state.truncated;
     }
 }
 
@@ -316,7 +325,7 @@ pub fn try_decode(data: &[u8], src_path: &Path, out_dir: &Path) -> KitResult<Vec
     std::fs::create_dir_all(out_dir)?;
 
     // hex 通道
-    if text.len() >= 16 && text.len() % 2 == 0 {
+    if text.len() >= 16 && text.len().is_multiple_of(2) {
         let hexok = text.chars().all(|c| c.is_ascii_hexdigit());
         if hexok {
             if let Some(decoded) = crate::keywords::hex_decode(&text) {
@@ -339,7 +348,7 @@ pub fn try_decode(data: &[u8], src_path: &Path, out_dir: &Path) -> KitResult<Vec
         let b64ok = text
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=');
-        if b64ok && text.len() % 4 == 0 {
+        if b64ok && text.len().is_multiple_of(4) {
             if let Some(decoded) = crate::keywords::base64_decode(&text) {
                 if sniff_head(&decoded).is_some() || !find_all(&decoded, b"PK\x03\x04").is_empty() {
                     let p = out_dir.join(format!("{name}.b64.decoded"));
@@ -383,6 +392,7 @@ pub fn carve_file(path: &Path, out_dir: Option<&Path>, deep: bool) -> KitResult<
             if !deep && !matches!(archive::detect_archive(&rev)?, ArchiveKind::Other) {
                 let o = unwrap_recursive(&rev, None, &limits, 0, &mut state, &mut outcome.hits)?;
                 log_unwrap_errors(&rev, &o);
+                outcome.absorb_unwrap(&o);
                 outcome.carved_files.extend(o.extracted_roots);
             }
         }
@@ -394,6 +404,7 @@ pub fn carve_file(path: &Path, out_dir: Option<&Path>, deep: bool) -> KitResult<
         if !deep && !matches!(archive::detect_archive(&p)?, ArchiveKind::Other) {
             let o = unwrap_recursive(&p, None, &limits, 0, &mut state, &mut outcome.hits)?;
             log_unwrap_errors(&p, &o);
+            outcome.absorb_unwrap(&o);
             outcome.carved_files.extend(o.extracted_roots);
         }
     }
@@ -451,6 +462,7 @@ fn deep_carve_step(
     outcome: &mut CarveOutcome,
 ) -> KitResult<()> {
     if state.truncated {
+        outcome.truncated = true;
         tracing::warn!("--deep 共享限额已触发，停止：{}", product.display());
         return Ok(());
     }
@@ -501,6 +513,7 @@ fn deep_carve_step(
         let mut sub_hits: Vec<CarveHit> = Vec::new();
         let o = unwrap_recursive(product, None, limits, depth, state, &mut sub_hits)?;
         log_unwrap_errors(product, &o);
+        outcome.absorb_unwrap(&o);
         outcome.hits.extend(sub_hits);
         outcome
             .carved_files
@@ -511,6 +524,7 @@ fn deep_carve_step(
             collect_archive_files(&root_dir, &mut children, &mut collect_errors);
             for error in collect_errors {
                 tracing::error!("读取解包产物 {}: {error}", root_dir.display());
+                outcome.errors.push(error);
             }
             children.sort();
             for c in children {
@@ -777,10 +791,9 @@ fn recursive_unwrap(
         }
     }
     for warning in &report.warnings {
+        // 符号链接跳过等非致命告警只记录日志；缺密码已由 password_results
+        // 形成结构化错误，不能把普通 warning 混入 errors 而误判操作失败。
         tracing::warn!("{}: {warning}", archive_path.display());
-        outcome
-            .errors
-            .push(format!("warning {}: {warning}", archive_path.display()));
     }
     if kind == ArchiveKind::Zip && depth > 0 {
         outcome.nested_zips += 1;
@@ -865,6 +878,31 @@ pub fn unwrap_recursive_with_passwords(
     Ok(outcome)
 }
 
+/// 密码失败与操作失败使用同一分类规则，供 carve/unwrap 共享退出码语义。
+pub fn is_password_error(error: &str) -> bool {
+    if error.contains("标记为已解密但缺少密码") {
+        return false;
+    }
+    error.starts_with("password ")
+        || error.starts_with("unsupported: password ")
+        || error.contains("无可用密码")
+        || error.contains("不支持当前密码模型")
+        || error.contains("unsupported: rar-header-encryption")
+        || error.contains("unsupported: sevenz-header-encryption")
+}
+
+fn carve_exit_code(outcome: &CarveOutcome) -> i32 {
+    if outcome.truncated || outcome.errors.iter().any(|error| !is_password_error(error)) {
+        crate::EXIT_FIX_FAILED
+    } else if outcome.errors.iter().any(|error| is_password_error(error)) {
+        crate::EXIT_CRACK_FAILED
+    } else if outcome.is_empty() {
+        crate::EXIT_NO_ARCHIVE
+    } else {
+        crate::EXIT_OK
+    }
+}
+
 /// carve 子命令实现（完整报告见 auto）。
 pub fn carve_cmd(
     path: &Path,
@@ -887,7 +925,15 @@ pub fn carve_cmd(
             .iter()
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>(),
+        "truncated": outcome.truncated,
+        "errors": outcome.errors,
     });
+    for error in &outcome.errors {
+        report.push_result(serde_json::json!({
+            "kind": "error",
+            "message": error,
+        }));
+    }
     for h in &outcome.hits {
         report.push_result(serde_json::json!({
             "kind": "carve_hit",
@@ -898,10 +944,6 @@ pub fn carve_cmd(
             "extracted": h.extracted.as_ref().map(|p| p.display().to_string()),
         }));
     }
-    let exit_code = if outcome.is_empty() {
-        crate::EXIT_NO_ARCHIVE
-    } else {
-        crate::EXIT_OK
-    };
+    let exit_code = carve_exit_code(&outcome);
     Ok((report, outcome, exit_code))
 }

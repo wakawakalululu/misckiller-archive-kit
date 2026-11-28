@@ -27,13 +27,17 @@ python3 --version
 - `%PROGRAMFILES%/GitHub CLI/gh.exe`
 - `%LOCALAPPDATA%/Programs/GitHub CLI/gh.exe`
 
+WSL 回退到 `gh.exe` 时，`fetch_run` 会用 `wslpath -w` 转换下载目录；Python 校验与解包仍使用 POSIX 路径。建议在 WSL 中安装原生 Linux 版 `gh`。
+
+Windows 注意：Microsoft Store 的 `python3` 执行别名能通过 `command -v` 但无法运行；`find_python` 会逐个真实探测 `python3`/`python`/`py -3`，取第一个可执行者。也可用 `PYTHON_BIN` 显式指定。
+
 无法从 `origin` 解析仓库时设置：
 
 ```bash
 export GH_REPO=OWNER/REPO
 ```
 
-计划中的默认仓库设置为私有，名称为 `misckiller-archive-kit`，正式版本 `v0.2.0`。是否公开、何时推送由用户决定，不能从本指南推断授权。
+计划中的默认仓库设置为私有，名称为 `misckiller-archive-kit`，正式版本 `v0.2.0`。仓库已由用户授权创建；提交、推送、打 tag 或发布仍须遵循当次明确授权。
 
 ## 2. 本地目录与忽略规则
 
@@ -74,7 +78,7 @@ bash .claude/skills/rust-ci-dev-loop/scripts/loop_driver.sh precheck
 precheck 只做：
 
 1. 要求处于 Git 工作树；禁止 detached HEAD 与 `main`/`master`，允许 `dev`/`agent/*`。
-2. `git diff --check` 与 `git diff --cached --check`。
+2. `git -c core.whitespace=cr-at-eol diff --check` 与暂存区 diff；保留仓库既有 CRLF 行尾，同时拒绝真正的前后空格。
 3. `cargo fmt --check`。
 4. Python 静态检查 `Cargo.toml`、两个 workflow、必需文档、Markdown 链接与 `.gitignore`。
 
@@ -155,6 +159,7 @@ git rev-parse HEAD
 
 - 成功：打印 run id、SHA 与开发资产名称。
 - 失败：调用 `gh run view --log-failed`，最多提取 50 条含 `error/panic/failed` 的核心行，并计入一次熔断轮次。
+- 失败计数按分支与 HEAD 保存到 `.agent-loop/circuit-*.count`；成功清零，第 4 次调用拒绝执行。人工诊断后可用 `LOOP_RESET=1 bash ... watch` 显式重置。
 - 单次用户指令最多 3 轮完整云端循环；第 3 轮仍失败必须暂停并汇报。
 - 不一次性读取超过 500 行原始日志；优先使用摘要与关键词检索。
 
@@ -247,7 +252,7 @@ concurrency:
 2. 若 `dev-latest` 已存在，先把旧资产下载到 runner 临时备份目录。
 3. 使用 `gh release upload --clobber` 覆盖同名资产；不存在时创建固定 tag 的 prerelease。
 4. 后续只编辑标题/说明，不删除、不移动 `dev-latest` tag。
-5. 上传失败时尝试用备份恢复上一批资产，并上传保留 7 天的 rollback artifact。
+5. 上传失败时删除本次新增/覆盖资产，再从备份恢复发布前资产集合，并上传保留 7 天的 rollback artifact。
 
 这是尽力回滚机制，不是跨多次 GitHub API 调用的事务。若自动恢复也失败，应保留日志和备份 artifact，由维护者人工恢复；不能通过删除 tag 或清空 Release 来“重建”。
 
@@ -258,13 +263,14 @@ concurrency:
 - push `v*` tag。
 - Actions 页面手动 dispatch，必须填写已存在的 `v*` tag。
 
-手动输入会经过更严格的 tag 格式校验：`v` 后第一位必须是数字，只允许字母、数字、点、下划线、加号、连字符。然后：
+手动输入会经过严格 SemVer 校验（例如 `v0.2.0`），并且必须与 tag 对应提交中的 `Cargo.toml` 版本完全一致。然后：
 
 1. 从 `origin` fetch 指定 tag，并解析其 commit SHA。
 2. 调用 GitHub API 检查该 commit 的 `verified == true`。
 3. 若未验证，拒绝构建和发布。
 4. quality 与四平台 build 都 checkout 同一已验证 SHA，避免运行中分支移动造成偏差。
-5. 四平台全部成功后生成聚合 `SHA256SUMS` 并发布。
+5. 四平台全部成功后生成聚合 `SHA256SUMS`；发布前再次 fetch tag 并比较 SHA，防止构建期间 tag 被移动。
+6. 新 Release 先创建为 draft；上传后重新下载全部资产，校验聚合 SHA256 与 9 个文件数量，通过后才发布。更新失败时恢复旧资产集合并留存 rollback artifact。
 
 四平台资产：
 
@@ -319,4 +325,4 @@ concurrency:
 
 **dev-latest 上传失败？** 查看发布 job 与 rollback artifact。不要删除 tag，也不要先清空旧 Release。
 
-**文档说支持但实际没有？** 以当前 CLI 与 JSON 为准。RAR/7z CLI 接线、auto 多密码解包、auto 自定义护栏和 carve 错误结构化汇总仍未完成，不得当作已交付能力。
+**文档说支持但实际没有？** 以当前 CLI、JSON 与 CI 证据为准。静态实现完成不等于运行时验证通过；RAR/7z、AES、递归限额和跨平台行为必须以真实 CI 与本地产物结果为准。

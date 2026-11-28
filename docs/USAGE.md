@@ -2,7 +2,7 @@
 
 本文以当前源码为准，说明可执行 CLI、JSON/stdout/stderr/退出码/日志契约与安全边界。快速上手见 [../README.md](../README.md)，发布与 skill 见 [PUSH-GUIDE.md](PUSH-GUIDE.md)，模块设计见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
-> **验证状态**：本文描述已接入源码的行为，不等于已通过编译或测试。按项目约束，本地不运行 `cargo check/clippy/test/build`；quality job 与端到端结果均为 **CI 待验证**。RAR/7z 统一后端尚未接入 CLI，不能视为已实现能力。
+> **验证状态**：本文描述已接入源码的行为，不等于已通过编译或测试。按项目约束，本地不运行 `cargo check/clippy/test/build`；quality job 与端到端结果均为 **CI 待验证**。RAR/7z 统一后端已接入 CLI 的 `unwrap`/`auto`/`carve` 路径，链路行为同样为 CI 待验证。
 
 目录：
 
@@ -21,8 +21,8 @@
 
 - 二进制名：`misckiller`；Windows 为 `misckiller.exe`。
 - 无子命令时默认对当前目录执行 `auto`。
-- 当前 CLI 的修复、爆破、递归解包主路径是 ZIP；`scan`/`carve` 可识别 RAR/7z，但不会自动解包。
-- `src/archive.rs`、`src/limits.rs` 包含统一归档 API 的阶段性实现；`lib.rs` 尚未导出这些模块，相关 RAR/7z 文件、依赖与 CLI 接线也未完成。
+- 伪加密修复仍是 ZIP 专属；`unwrap`/`auto`/`carve` 已原生递归解包 ZIP/RAR/7z（RAR/7z 走归档级密码模型）。
+- `src/archive.rs`、`src/limits.rs` 的统一归档 API 已由 `lib.rs` 导出，RAR/7z 依赖（`rars`/`sevenz-rust2`）与 CLI 接线完成；正确性 CI 待验证。
 - 文件路径必须是已存在的目录或常规文件；配置错误在产生副作用前校验。
 - `--pattern` 只由 `auto` 与 `search` 消费；其他命令接受该全局参数但不使用。
 - 所有构建、测试、Clippy 与正式打包由 GitHub Actions 执行；本地只用已校验 SHA256 的 CI 产物。
@@ -65,7 +65,7 @@
 - `auto/unwrap --max-output-mb`：512。
 - `auto/unwrap --max-entries`：10000。
 
-**重要**：`auto` 的参数虽然已出现在帮助中，但后端尚未接收自定义线程与护栏。当前只要把 `auto` 的 `--threads/--max-depth/--max-output-mb/--max-entries` 改为非默认值，就以退出码 4 拒绝执行。需要自定义护栏时，对单个 ZIP 使用 `unwrap`。
+**重要**：`auto` 已接收自定义线程与护栏参数，语义与 `unwrap` 一致。
 
 ## 3. 子命令详解
 
@@ -165,26 +165,26 @@ misckiller carve weird.bin --deep
 3. 无嵌入命中时尝试整文件字节反转恢复 `*.rev`。
 4. 文本文件尝试 hex/base64 整段解码，只有结果呈归档特征才写 `*.decoded`。
 5. `--deep` 对切出产物继续雕刻，深度上限 8。
-6. 切出的 ZIP 可继续解包；RAR/7z 不会被自动解包。
+6. 切出的 ZIP/RAR/7z 均可继续递归解包。
 
-独立命令默认输出到源文件同目录的 `<原名>_carved/`。`summary` 为 `file/hits/carved_files/reversed/decoded`；有产物返回 0，无产物返回 1。
+独立命令默认输出到源文件同目录的 `<原名>_carved/`。`summary` 为 `file/hits/carved_files/reversed/decoded/truncated/errors`；有产物返回 0，无产物返回 1，解包/读取失败的密码类错误返回 3，其他错误返回 2。
 
-### 3.7 unwrap：单 ZIP 递归解包
+### 3.7 unwrap：单归档递归解包（ZIP/RAR/7z）
 
 ```bash
 misckiller unwrap nested.zip
-misckiller unwrap secret.zip --dict wordlist.txt --threads 8
-misckiller unwrap nested.zip --max-depth 4 --max-output-mb 128 --max-entries 2000
+misckiller unwrap secret.rar --dict wordlist.txt --threads 8
+misckiller unwrap nested.7z --max-depth 4 --max-output-mb 128 --max-entries 2000
 misckiller --json unwrap nested.zip > unwrap.json
 ```
 
-- 当前只接受 ZIP；非 ZIP 返回 `verdict="not-an-archive"` 与退出码 1。
-- 真加密 ZIP 先调用 `crack` 获取兼容靶条目密码；多密码包的完整逐条目解包尚未接入。
-- 使用共享 `UnwrapState` 递归处理嵌套 ZIP；默认深度 8、累计输出 512 MiB、条目 10000。
+- 接受 ZIP/RAR/7z；其他格式返回 `verdict="not-an-archive"` 与退出码 1。
+- 真加密归档先经统一 `crack_archive`：ZIP 为逐条目独立密码，RAR/7z 为归档级密码；全部条目未爆出密码时返回 3。
+- 使用共享 `UnwrapState` 递归处理嵌套 ZIP/RAR/7z；默认深度 8、累计输出 512 MiB、条目 10000。
 - 路径危险段会被移除，符号链接被跳过；输出目录为压缩包同目录 `<stem>_extracted/`。
-- 超限或解包失败记录 `unwrap_stopped`，返回操作失败退出码 2。
+- 密码类错误返回退出码 3；损坏、限额等操作失败返回 2。
 
-`summary` 包含 `file/archives/nested/total_bytes/total_entries/truncated/skipped_encrypted/skipped_symlinks/external_tools/extracted_roots`；失败时另有 `reason`。
+`summary` 包含 `file/kind/crack_warnings/archives/nested/total_bytes/total_entries/truncated/skipped_encrypted/skipped_symlinks/errors/external_tools/extracted_roots/passwords`；失败时另有 `reason`。
 
 ### 3.8 search：目录关键字搜索
 
@@ -210,16 +210,16 @@ misckiller auto D:\ctf\misc1
 misckiller --json auto . --pattern 'DASCTF\{.*?\}' > auto.json
 ```
 
-流程与边界见下一节。`auto` 当前使用默认护栏；非默认护栏参数会明确返回退出码 4，不会静默忽略。
+流程与边界见下一节。`auto` 的 `--threads/--max-depth/--max-output-mb/--max-entries` 已接入，语义与 `unwrap` 一致。
 
 ## 4. auto 流程与产物
 
 ```text
 1. scan：识别目录内归档/容器
-2. 判定：ZIP 进入修复/爆破；其他格式记录 external_archive
+2. 判定：ZIP/RAR/7z 全部进入队列；RAR/7z 跳过修复阶段
 3. fix：伪加密/不一致 ZIP 写修复副本
-4. crack：对判定为 real 的 ZIP 获取兼容靶条目密码
-5. unwrap：修复副本优先，递归处理新发现的 ZIP，最多 8 轮
+4. crack：对加密归档统一爆破（ZIP 逐条目；RAR/7z 归档级）
+5. unwrap：修复副本优先，递归处理新发现的 ZIP/RAR/7z，最多 8 轮
 6. carve：对原文件与工作目录之外的文件做嵌入/反向/解码
 7. search：对包含产物的最终文件集执行 raw + 解码搜索
 ```
@@ -228,16 +228,16 @@ misckiller --json auto . --pattern 'DASCTF\{.*?\}' > auto.json
 | --- | --- |
 | 修复副本 | `_misckiller_work/fixed/<扁平化相对路径>.fixed.zip` |
 | carve 产物 | `_misckiller_work/carved/` |
-| 解包目录 | 对应 ZIP 同目录 `<stem>_extracted/` |
+| 解包目录 | 对应归档同目录 `<stem>_extracted/` |
 | 日志 | `.zco_logs/<UTC时间戳>-UTC.log` 或 `--log PATH` |
 
 - carve 阶段排除 `_misckiller_work`，避免重复处理；搜索阶段包含该目录，确保产物中的 flag 可被搜到。
-- 原始 ZIP 默认保留；只有显式 `fix/fake --in-place` 才原地修改。
-- RAR/7z 等非 ZIP 归档以 `results[].kind="external_archive"` 报告，当前不会调用外部解包工具。
-- `summary` 包含 `root/archives/zips/fixed/cracked/unwrap_rounds/unwrapped_bytes/unwrapped_entries/keyword_hits/passwords`。
-- `results[].kind` 包括 `external_archive/fix/crack/unwrap/unwrap_stopped/carve/keyword_hit`。
+- 原始归档默认保留；只有显式 `fix/fake --in-place` 才原地修改。
+- RAR/7z 与 ZIP 同队递归解包；RAR/7z 密码为归档级模型，未爆出时计为密码失败而非操作失败。
+- `summary` 包含 `root/found/archives/zips/fixed/cracked/unwrap_rounds/processed_archives/unwrapped_bytes/unwrapped_entries/truncated/keyword_hits/passwords/threads/limits`。
+- `results[].kind` 包括 `stage/fix_checked/fix/crack_checked/crack/unwrap/carve/keyword_hit`，错误与告警分别以 `error`/`warning` 记录。
 
-退出码优先级：修复失败 2 > 存在未爆出密码 3 > 无归档 1 > 成功 0。注意 auto 当前只保存每个 ZIP 的兼容单密码，不等同于完整逐条目多密码解包。
+退出码优先级：操作失败（修复失败、解包错误、限额截断）2 > 存在未爆出密码 3 > 无归档 1 > 成功 0。auto 为每个条目保存独立密码记录（`scope=archive/entry`），ZIP 多密码包按条目密码解包。
 
 ## 5. JSON 契约
 
@@ -329,10 +329,10 @@ misckiller --json auto . --pattern 'DASCTF\{.*?\}' > auto.json
 | 退出码 | 约定 | 常见场景 |
 | --- | --- | --- |
 | 0 | 成功 | help/version、检测完成、搜索完成、有产物 |
-| 1 | 未发现归档/产物 | scan 空目录、auto 无归档、carve 无产物、unwrap/detect 非 ZIP |
-| 2 | 操作失败 | IO/运行时错误、fix 全真加密、unwrap 失败 |
+| 1 | 未发现归档/产物 | scan 空目录、auto 无归档、carve 无产物、unwrap/detect 非归档 |
+| 2 | 操作失败 | IO/运行时错误、fix 全真加密、unwrap 损坏或限额截断 |
 | 3 | 未找到密码 | crack 任一加密文件条目 `not_found`；auto/unwrap 密码阶段失败 |
-| 4 | 参数/配置错误 | clap 参数、路径、正则、日志初始化、非默认 auto 护栏 |
+| 4 | 参数/配置错误 | clap 参数、路径、正则、日志初始化 |
 
 `--json --help` 与 `--json --version` 返回 0。普通 help/version 不初始化运行日志。
 
@@ -497,14 +497,14 @@ bash 默认管道只返回最后一个命令的状态。需要保留 MiscKiller 
 ## 9. 安全限制与故障边界
 
 1. **不可信样本**：只在隔离副本目录运行；工具不是完整沙箱，不能防御所有资源耗尽、并发替换或恶意文件系统行为。
-2. **路径安全**：当前 ZIP 解包会移除 `..`、盘符等段并跳过符号链接；更严格的统一后端尚未接入 CLI。
+2. **路径安全**：当前解包后端（ZIP/RAR/7z）会移除 `..`、盘符等段并跳过符号链接；该实现不是完整沙箱。
 3. **资源限额**：深度 8、输出 512 MiB、条目 10000 是默认护栏，不是无限处理承诺；超限可能留下已写出的部分产物。
 4. **大文件**：scan/search/auto 默认跳过超过 200 MiB 文件；carve、crack 等单文件路径不能假定有同一扫描阈值保护。
 5. **损坏/多卷/头部加密**：可能报告失败或 `unsupported`；当前 CLI 不保证支持 RAR/7z 多卷、损坏包或所有编码。
 6. **签名容器**：APK/JAR/OOXML 等修改 flags 后可能破坏签名；先备份并复核。
 7. **密码泄露**：JSON 与日志会包含爆出的密码和 flag；分享报告前先脱敏。
 8. **启发式搜索**：关键字与多编码解码存在误报漏报；结果需要人工复核。
-9. **已知未完成**：RAR/7z CLI 接线、auto 多密码逐条目解包、auto 自定义护栏接线，以及 auto 中 carve 产物解包错误的结构化汇总；上述项不能视为已实现。
+9. **已知未完成**：独立 `crack` 子命令的 RAR/7z 接入、RAR/7z 多卷与深度损坏恢复；上述项不能视为已实现。
 
 ## 10. CI 与发布
 

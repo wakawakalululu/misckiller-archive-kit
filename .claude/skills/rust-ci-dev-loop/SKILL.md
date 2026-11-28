@@ -25,7 +25,7 @@ description: Use when a Rust project needs a static-only local precheck, branch-
 ## 环境
 
 - Git、Bash、`cargo fmt`、Python 3.11+、GNU `timeout`。
-- GitHub CLI `gh` 与登录凭据；脚本会查找 PATH、`GH_BIN`、Windows `Program Files` / `Program Files (x86)` / `LOCALAPPDATA` 下的 GitHub CLI。
+- GitHub CLI `gh` 与登录凭据；脚本会查找 PATH、`GH_BIN`、Windows `Program Files` / `Program Files (x86)` / `LOCALAPPDATA` 下的 GitHub CLI。WSL 回退到 `gh.exe` 时，下载目录会通过 `wslpath` 转换。
 - 仓库无法从 `origin` 解析时设置 `GH_REPO=OWNER/REPO`；全局 skill 从当前 Git 工作树定位项目根。
 
 ## Step 1：开发与静态预检
@@ -55,7 +55,7 @@ bash .claude/skills/rust-ci-dev-loop/scripts/loop_driver.sh precheck
 bash .claude/skills/rust-ci-dev-loop/scripts/loop_driver.sh watch
 ```
 
-`watch` 同时匹配当前分支与完整 `git rev-parse HEAD`，不会误看其他分支或其他提交的 run。优先运行中/排队 run；成功列出资产，失败输出 `--log-failed` 的核心错误并计入一轮熔断。
+`watch` 同时匹配当前分支与完整 `git rev-parse HEAD`，不会误看其他分支或其他提交的 run。优先运行中/排队 run；成功列出资产，失败输出 `--log-failed` 的核心错误并计入一轮熔断。失败计数按分支与 HEAD 持久化在 `.agent-loop/circuit-*.count`；成功清零，第 4 次调用直接拒绝。人工完成诊断后，以 `LOOP_RESET=1` 显式重置，不能自动绕过。
 
 ## Step 3：拉取、验签、超时运行
 
@@ -103,4 +103,4 @@ bash .claude/skills/rust-ci-dev-loop/scripts/loop_driver.sh fetch_run dev-latest
 - 把 `PRECHECK OK` 当作测试通过：错误，它明确不运行编译/测试。
 - 监控到旧 run：检查当前分支与 HEAD SHA，等待精确提交入队后再看。
 - 资产校验失败：停止运行，核对 Release 的 zip 与 `.zip.sha256`，不要手动跳过。
-- 上传失败：`dev-latest` 不删 tag；发布 job 先备份旧资产，失败尝试恢复并留存备份 artifact。
+- 上传失败：`dev-latest` 不删 tag；发布 job 先备份旧资产，失败时恢复发布前资产集合并留存备份 artifact。正式 Release 同样在远端复核 SHA256 与资产数量后才取消 draft。

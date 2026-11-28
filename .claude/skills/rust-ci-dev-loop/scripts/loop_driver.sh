@@ -32,20 +32,31 @@ fail() {
 }
 
 find_python() {
+  local probe='import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
   if [[ -n "${PYTHON_BIN:-}" ]]; then
     PYTHON_CMD=("$PYTHON_BIN")
-  elif command -v python3 >/dev/null 2>&1; then
-    PYTHON_CMD=(python3)
-  elif command -v python >/dev/null 2>&1; then
-    PYTHON_CMD=(python)
-  elif command -v py >/dev/null 2>&1; then
-    PYTHON_CMD=(py -3)
-  else
-    fail "未找到 Python 3；请安装 Python 3.11+ 或设置 PYTHON_BIN。"
+    "${PYTHON_CMD[@]}" --version >/dev/null 2>&1 || fail "Python 命令不可用：${PYTHON_CMD[*]}"
+    "${PYTHON_CMD[@]}" -c "$probe" || \
+      fail "需要 Python 3.11+（tomllib 与安全解包依赖标准库）。"
+    return
   fi
-  "${PYTHON_CMD[@]}" --version >/dev/null 2>&1 || fail "Python 命令不可用：${PYTHON_CMD[*]}"
-  "${PYTHON_CMD[@]}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' || \
-    fail "需要 Python 3.11+（tomllib 与安全解包依赖标准库）。"
+  # 逐个真实探测候选命令：Windows 的 Microsoft Store python3 别名能通过
+  # command -v 但无法执行，必须以可运行性而不是存在性判定。
+  PYTHON_CMD=()
+  local candidate
+  for candidate in python3 python; do
+    command -v "$candidate" >/dev/null 2>&1 || continue
+    "$candidate" --version >/dev/null 2>&1 || continue
+    "$candidate" -c "$probe" >/dev/null 2>&1 || continue
+    PYTHON_CMD=("$candidate")
+    break
+  done
+  if [ ${#PYTHON_CMD[@]} -eq 0 ] && command -v py >/dev/null 2>&1 && \
+     py -3 -c "$probe" >/dev/null 2>&1; then
+    PYTHON_CMD=(py -3)
+  fi
+  [ ${#PYTHON_CMD[@]} -gt 0 ] || \
+    fail "未找到可用的 Python 3；请安装 Python 3.11+、禁用 Microsoft Store 的 python3 别名，或设置 PYTHON_BIN。"
 }
 
 find_gh() {
@@ -116,9 +127,9 @@ do_precheck() {
       ;;
   esac
 
-  echo "[precheck] git diff --check（工作区与暂存区）"
-  git diff --check
-  git diff --cached --check
+  echo "[precheck] git diff --check（工作区与暂存区；允许仓库既有 CRLF 行尾）"
+  git -c core.whitespace=cr-at-eol diff --check
+  git -c core.whitespace=cr-at-eol diff --cached --check
 
   command -v cargo >/dev/null 2>&1 || fail "未找到 cargo；precheck 需要 rustfmt，但不需要编译工具链组件。"
   echo "[precheck] cargo fmt --check（唯一允许的 Cargo 命令）"
@@ -159,15 +170,17 @@ for token in (
     "cargo clippy --all-targets", "cargo test --all-targets",
     "needs: quality", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
     "concurrency:", "cancel-in-progress: false", "dev-latest",
+    "开发分支门禁", "gh release delete-asset", "rollback-",
 ):
     require(token in build, f"build-loop 缺少静态契约: {token}")
-require("gh release delete" not in build, "build-loop 不得删除 dev-latest Release。")
+require(re.search(r"gh release delete(?:\s|$)", build) is None, "build-loop 不得删除 dev-latest Release。")
 require("--cleanup-tag" not in build, "build-loop 不得删除 dev-latest tag。")
 for token in (
     "workflow_dispatch:", "required: true", "  validate:", "verified",
     "refs/tags/", "needs: [validate, quality]", "needs: [validate, build]",
     "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin", "x86_64-apple-darwin", "SHA256SUMS",
+    "package_version", "current_sha", "release-rollback",
     "concurrency:", "cancel-in-progress: false",
 ):
     require(token in release, f"release 缺少静态契约: {token}")
@@ -232,6 +245,35 @@ PY
 }
 
 # ============================ watch：当前分支 + 当前 HEAD SHA ============================
+circuit_file() {
+  local key
+  key="$(printf '%s/%s' "$1" "$2" | sha256sum | cut -d' ' -f1)"
+  printf '.agent-loop/circuit-%s.count\n' "$key"
+}
+
+circuit_check() {
+  local file count
+  file="$(circuit_file "$1" "$2")"
+  count=0
+  [ -f "$file" ] && count="$(cat "$file")"
+  [[ "$count" =~ ^[0-9]+$ ]] || count=0
+  if [ "$count" -ge 3 ]; then
+    fail "当前分支/HEAD 已失败 3 轮，熔断阻止第 4 轮；请人工诊断后设置 LOOP_RESET=1 重试。"
+  fi
+}
+
+circuit_record_failure() {
+  local file count
+  file="$(circuit_file "$1" "$2")"
+  count=0
+  [ -f "$file" ] && count="$(cat "$file")"
+  [[ "$count" =~ ^[0-9]+$ ]] || count=0
+  count=$((count + 1))
+  mkdir -p .agent-loop
+  printf '%s\n' "$count" > "$file"
+  echo "[watch][熔断] 当前分支/HEAD 失败计数: $count/3" >&2
+}
+
 do_watch() {
   require_git_repo
   find_gh
@@ -241,17 +283,22 @@ do_watch() {
   branch="$(git symbolic-ref --quiet --short HEAD || true)"
   [[ -n "$branch" ]] || fail "detached HEAD 无法按分支监控；请先切出开发分支。"
   head_sha="$(git rev-parse HEAD)"
+  if [ "${LOOP_RESET:-0}" != "1" ]; then
+    circuit_check "$branch" "$head_sha"
+  else
+    mkdir -p .agent-loop
+    printf '0\n' > "$(circuit_file "$branch" "$head_sha")"
+  fi
   echo "[watch] 仓库=$GH_REPO 分支=$branch HEAD=$head_sha"
   echo "[watch] 只查询 headBranch + headSha 完全匹配的 build-loop 运行..."
 
   run_info="$("$GH_BIN" run list --repo "$GH_REPO" --workflow=build-loop.yml --limit 50 \
+    --branch "$branch" --commit "$head_sha" \
     --json databaseId,headSha,headBranch,status,conclusion,displayTitle \
-    --jq '(map(select(.headSha == $sha and .headBranch == $branch))
-           | sort_by(if .status == "in_progress" then 0 elif .status == "queued" then 1 else 2 end)
+    --jq '(sort_by(if .status == "in_progress" then 0 elif .status == "queued" then 1 else 2 end)
            | .[0] // empty
            | [.databaseId, .headBranch, .headSha, .status, .conclusion, .displayTitle]
-           | @tsv)' \
-    --arg sha "$head_sha" --arg branch "$branch")"
+           | @tsv)')"
   if [[ -z "$run_info" ]]; then
     fail "未找到分支 $branch / HEAD $head_sha 的 build-loop 运行；请先推送该提交并等待 Actions 入队。"
   fi
@@ -264,6 +311,8 @@ EOF
 
   if "$GH_BIN" run watch "$run_id" --repo "$GH_REPO" --exit-status --interval 10; then
     echo "[watch] 云端构建成功: run_id=$run_id sha=$run_sha"
+    mkdir -p .agent-loop
+    printf '0\n' > "$(circuit_file "$branch" "$head_sha")"
     echo "[watch] 当前开发资产: misckiller-dev-windows-x86_64 / misckiller-dev-linux-x86_64"
     echo "[watch] Release Tag: dev-latest（tag 固定，不随提交移动）"
     return 0
@@ -273,6 +322,7 @@ EOF
   "$GH_BIN" run view "$run_id" --repo "$GH_REPO" --log-failed 2>/dev/null | \
     grep -Ei -m 50 "error|panic|failed" || true
   echo "[watch][熔断提醒] 本轮失败计为 1 次；单次用户指令最多 3 轮完整云端循环。" >&2
+  circuit_record_failure "$branch" "$head_sha"
   return 1
 }
 
@@ -287,7 +337,9 @@ do_fetch_run() {
   shift 3
   [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "tag 含非法字符。"
   [[ "$bin_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "二进制名必须是纯文件名，不得包含路径。"
-  [[ "$timeout_sec" =~ ^[0-9]+$ && "$timeout_sec" -ge 1 && "$timeout_sec" -le 86400 ]] || \
+  [[ "$timeout_sec" =~ ^[0-9]+$ ]] || fail "超时秒数必须是 1..86400 的整数。"
+  timeout_sec=$((10#$timeout_sec))
+  [[ "$timeout_sec" -ge 1 && "$timeout_sec" -le 86400 ]] || \
     fail "超时秒数必须是 1..86400 的整数。"
 
   require_git_repo
@@ -349,8 +401,12 @@ do_fetch_run() {
 
   echo "[fetch_run] 仓库=$GH_REPO tag=$tag 平台=$platform 架构=$arch"
   echo "[fetch_run] 选择资产: $asset（校验文件: $checksum_asset）"
-  "$GH_BIN" release download "$tag" --repo "$GH_REPO" --pattern "$asset" --clobber --dir "$download_dir"
-  "$GH_BIN" release download "$tag" --repo "$GH_REPO" --pattern "$checksum_asset" --clobber --dir "$download_dir"
+  local gh_download_dir="$download_dir"
+  if [[ "$GH_BIN" == *.exe ]] && command -v wslpath >/dev/null 2>&1; then
+    gh_download_dir="$(wslpath -w "$download_dir")"
+  fi
+  "$GH_BIN" release download "$tag" --repo "$GH_REPO" --pattern "$asset" --clobber --dir "$gh_download_dir"
+  "$GH_BIN" release download "$tag" --repo "$GH_REPO" --pattern "$checksum_asset" --clobber --dir "$gh_download_dir"
 
   echo "[fetch_run] 严格校验 SHA256..."
   "${PYTHON_CMD[@]}" - "$download_dir/$asset" "$download_dir/$checksum_asset" <<'PY'

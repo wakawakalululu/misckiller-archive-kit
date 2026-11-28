@@ -38,11 +38,11 @@ misckiller auto .
 | `fake` | `<FILE>` | `--in-place` | 默认写 `<stem>.fake.zip` |
 | `crack` | `<FILE>` | `--dict PATH`、`--threads N` | `--threads 0` 为自动线程数 |
 | `carve` | `<FILE>` | `--out DIR`、`--deep` | 默认输出 `<原名>_carved/` |
-| `auto` | `[DIR]` | `--dict PATH`、`--threads N`、`--max-depth N`、`--max-output-mb MiB`、`--max-entries N` | 默认目录 `.`；线程与护栏当前只接受默认值 |
-| `unwrap` | `<FILE>` | `--dict PATH`、`--threads N`、`--max-depth N`、`--max-output-mb MiB`、`--max-entries N` | 当前仅递归解包 ZIP |
+| `auto` | `[DIR]` | `--dict PATH`、`--threads N`、`--max-depth N`、`--max-output-mb MiB`、`--max-entries N` | 默认目录 `.`；线程与护栏已接入，语义同 `unwrap` |
+| `unwrap` | `<FILE>` | `--dict PATH`、`--threads N`、`--max-depth N`、`--max-output-mb MiB`、`--max-entries N` | 递归解包 ZIP/RAR/7z |
 | `search` | `[DIR]` | 使用全局 `--pattern REGEX` | 默认目录 `.` |
 
-默认护栏：深度 `8`、累计输出 `512 MiB`、条目数 `10000`。`unwrap` 的三个数值必须大于 0，MiB 换算不得溢出。`auto` 虽暴露相同选项，但 `main.rs` 尚未把它们接入后端；任一选项改为非默认值都会返回配置错误 4，而不会静默忽略。
+默认护栏：深度 `8`、累计输出 `512 MiB`、条目数 `10000`。`unwrap`/`auto` 的三个数值必须大于 0，MiB 换算不得溢出。`auto` 与 `unwrap` 共享同一套护栏语义，非默认值已接入后端。
 
 `crack`、`auto`、`unwrap` 的外部字典必须是常规 UTF-8 文本文件，与内嵌 CTF 字典合并去重。`--pattern` 只对 `auto`/`search` 生效；其他子命令可以解析该全局参数，但不消费它。
 
@@ -57,9 +57,9 @@ misckiller auto .
 | `fix` | `source/output/fixed_entries/skipped_real/already_clean/crate_verified` | `entries[]`：修复摘要 |
 | `fake` | `source/output/faked_entries` | 无独立逐条目记录 |
 | `crack` | `file/target_entry/password/attempts/elapsed_secs/dict_size/entries` | `summary.entries[]` 与 `results[]`：`entry/password/status` |
-| `carve` | `file/hits/carved_files/reversed/decoded` | `results[]`：`kind="carve_hit"` |
-| `auto` | `root/archives/zips/fixed/cracked/unwrap_rounds/unwrapped_bytes/unwrapped_entries/keyword_hits/passwords` | `entries[]` 扫描记录；`results[]` 各阶段结果 |
-| `unwrap` | `file/archives/nested/total_bytes/total_entries/truncated/skipped_encrypted/skipped_symlinks/external_tools/extracted_roots` | `results[]`：`unwrap` 或 `unwrap_stopped` |
+| `carve` | `file/hits/carved_files/reversed/decoded/truncated/errors` | `results[]`：`kind="carve_hit"` 与 `kind="error"` |
+| `auto` | `root/found/archives/zips/fixed/cracked/unwrap_rounds/processed_archives/unwrapped_bytes/unwrapped_entries/truncated/keyword_hits/passwords/threads/limits` | `entries[]` 扫描记录；`results[]` 各阶段结果与 `error`/`warning` 记录 |
+| `unwrap` | `file/kind/crack_warnings/archives/nested/total_bytes/total_entries/truncated/skipped_encrypted/skipped_symlinks/errors/external_tools/extracted_roots/passwords` | `results[]`：`kind="unwrap"` |
 | `search` | `root/files_scanned/files_skipped/hits` | `results[]`：`keyword_hit` |
 
 ### ZIP 判定词
@@ -122,10 +122,10 @@ misckiller auto .
 | 退出码 | 含义 | 典型场景 |
 | --- | --- | --- |
 | `0` | 成功 | help/version、ZIP 检测完成、搜索完成、carve 有产物 |
-| `1` | 未发现归档或可用产物 | scan 空目录、auto 无归档、carve 无产物、detect/unwrap 非 ZIP |
-| `2` | 操作失败 | 运行时 IO/解析错误、fix 全真加密、unwrap 解包失败 |
+| `1` | 未发现归档或可用产物 | scan 空目录、auto 无归档、carve 无产物、detect/unwrap 非归档 |
+| `2` | 操作失败 | 运行时 IO/解析错误、fix 全真加密、unwrap 损坏或限额截断 |
 | `3` | 未找到密码 | crack 有文件条目 `not_found`；auto/unwrap 密码阶段失败 |
-| `4` | 参数或配置错误 | clap 错误、路径错误、无效正则、日志初始化失败、非默认 auto 护栏 |
+| `4` | 参数或配置错误 | clap 错误、路径错误、无效正则、日志初始化失败 |
 
 cmd 的 `if errorlevel N` 是“大于等于 N”，必须按 4、3、2、1、0 的顺序判断。bash 使用管道时应启用 `pipefail`，否则可能只看到最后一个命令的状态。
 
@@ -204,8 +204,7 @@ jq -r '.items[] | select(.kind == "keyword_hit") | "\(.file)\t\(.value)"' auto.j
 
 ## 8. 兼容性与未完成边界
 
-- 当前可执行主路径是 ZIP；RAR/7z 可由 `scan`/`carve` 识别，但 CLI 不会自动爆破或解包。
-- `auto` 当前只保存每个 ZIP 的兼容单密码，不是完整逐条目多密码解包。
-- `auto` 中 carve 产物的递归解包错误仍被丢弃，不能保证所有失败都进入 JSON 报告。
+- `unwrap`/`auto`/`carve` 已原生接入 ZIP/RAR/7z；独立 `crack` 子命令仍仅支持 ZIP 逐条目。
+- RAR/7z 密码为归档级模型；ZIP 支持同包多密码逐条目解包（`scope=archive/entry`）。
 - 多卷归档、所有损坏/编码情形和外部工具调用均不属于当前已实现能力。
 - 文档与 JSON 结构以当前源码为准；新增能力必须同步修改帮助、文档、测试和 schema 版本策略。

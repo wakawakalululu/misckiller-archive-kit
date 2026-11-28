@@ -30,6 +30,15 @@ jobs:
     name: quality（fmt / check / clippy / test）
     runs-on: ubuntu-latest
     steps:
+      - name: 开发分支门禁
+        env:
+          PUBLISH_REF: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          case "$PUBLISH_REF" in
+            dev|agent/*) echo "[branch] 允许开发分支: $PUBLISH_REF" ;;
+            *) echo "[branch][错误] build-loop 只允许 dev 或 agent/**，拒绝: $PUBLISH_REF" >&2; exit 1 ;;
+          esac
       - name: 检出代码
         uses: actions/checkout@v4
 
@@ -262,7 +271,8 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             release_exists=1
             restore_needed=1
-            asset_count="$(gh release view "$tag" --json assets --jq '.assets | length')"
+            gh release view "$tag" --json assets --jq '.assets[].name' > "$backup/asset-names.txt"
+            asset_count="$(wc -l < "$backup/asset-names.txt")"
             if [ "$asset_count" -gt 0 ]; then
               gh release download "$tag" --pattern '*' --clobber --dir "$backup"
             fi
@@ -271,11 +281,17 @@ jobs:
           rollback() {
             local code=$?
             trap - EXIT
-            if [ "$code" -ne 0 ] && [ "$restore_needed" -eq 1 ]; then
-              echo "[发布回滚] 新资产上传失败，尝试恢复上一批 dev-latest 资产。" >&2
-              if find "$backup" -maxdepth 1 -type f -print -quit | grep -q .; then
-                gh release upload "$tag" "$backup"/* --clobber || \
-                  echo "[发布回滚][警告] 自动恢复失败，请从 Actions 日志中的备份目录人工恢复。" >&2
+            if [ "$code" -ne 0 ] && gh release view "$tag" >/dev/null 2>&1; then
+              echo "[发布回滚] 新资产上传失败，恢复发布前资产集合。" >&2
+              local current
+              current="$(mktemp)"
+              gh release view "$tag" --json assets --jq '.assets[].name' > "$current" || true
+              while IFS= read -r asset; do
+                [ -n "$asset" ] && gh release delete-asset "$tag" "$asset" --yes || true
+              done < "$current"
+              if [ "$restore_needed" -eq 1 ] && find "$backup" -maxdepth 1 -type f ! -name 'asset-names.txt' -print -quit | grep -q .; then
+                find "$backup" -maxdepth 1 -type f ! -name 'asset-names.txt' -exec gh release upload "$tag" {} --clobber \; || \
+                  echo "[发布回滚][警告] 自动恢复失败，请使用 rollback artifact 人工恢复。" >&2
               fi
             fi
             exit "$code"
@@ -302,5 +318,7 @@ jobs:
         with:
           name: dev-latest-rollback-${{ github.run_id }}
           if-no-files-found: ignore
-          path: ${{ runner.temp }}/dev-latest-backup/*
+          path: |
+            ${{ runner.temp }}/dev-latest-backup/*
+            ${{ runner.temp }}/dev-latest-backup/asset-names.txt
           retention-days: 7

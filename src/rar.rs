@@ -636,6 +636,10 @@ fn read_options_with_limits(
         .with_solid_skip_budget(total_budget)
         .with_max_reader_workspace_bytes(MAX_READER_WORKSPACE)
         .with_rar50_dictionary_size_limit(MAX_RAR_DICTIONARY)
+        // 归档层只对低内存的 ZIP 候选做有界并行；RAR 解码始终保持单线程，
+        // 避免库内并行与字典/工作区预算叠加放大内存。
+        .with_threads(1)
+        .with_rar50_decode_workers(0)
         .with_strict_member_sizes(true)
 }
 

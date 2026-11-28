@@ -7,7 +7,7 @@
 //! - EOCD 缺失/损坏时回退为全文件签名扫描（CTF 损坏样本友好）。
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{KitError, KitResult};
 
@@ -454,7 +454,7 @@ fn resolve_layout(
 }
 
 /// 解析 ZIP（字节切片 → 结构信息）。
-pub fn parse_zip_bytes(data: &[u8], source: &PathBuf) -> KitResult<ZipInfo> {
+pub fn parse_zip_bytes(data: &[u8], source: &Path) -> KitResult<ZipInfo> {
     let mut warnings = Vec::new();
     let (eocd_off, strict) = find_eocd(data)
         .ok_or_else(|| KitError::msg("未找到 EOCD（PK\\x05\\x06）：不是完整 ZIP 或已损坏"))?;

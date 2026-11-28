@@ -6,7 +6,9 @@ mod common;
 
 use std::process::{Command, Output, Stdio};
 
-use common::{build_zip_bytes, make_clean_zip_bytes, TempGuard, ZipEntrySpec};
+use common::{
+    build_zip_bytes, make_clean_zip_bytes, make_png_with_zip_tail, TempGuard, ZipEntrySpec,
+};
 use serde_json::Value;
 
 fn misckiller() -> Command {
@@ -285,7 +287,7 @@ fn unwrap_uses_zip_fallback_and_accepts_limit_flags() {
         "--dict",
         dict.to_str().unwrap(),
         "--threads",
-        "1",
+        "0",
         "--max-depth",
         "2",
         "--max-output-mb",
@@ -320,6 +322,125 @@ fn corrupt_zip_is_operation_failure_two() {
     let value = parse_json_stdout(&output);
     assert_envelope(&value, "unwrap", false);
     assert_eq!(value["errors"][0]["code"], "operation_failed");
+}
+
+#[test]
+fn unwrap_nested_corruption_is_operation_failure_two() {
+    let g = TempGuard::new("cli_nested_corrupt_unwrap");
+    let inner = b"PK\x03\x04not-a-valid-zip";
+    let zip = g.write("outer.zip", &make_clean_zip_bytes(&[("inner.zip", inner)]));
+    let output = run(&[
+        "--json",
+        "--log",
+        g.path().join("unwrap.log").to_str().unwrap(),
+        "unwrap",
+        zip.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let value = parse_json_stdout(&output);
+    assert_envelope(&value, "unwrap", false);
+    assert_eq!(value["errors"][0]["code"], "operation_failed");
+    assert!(value["summary"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|error| error
+            .as_str()
+            .is_some_and(|message| message.contains("inner.zip"))));
+}
+
+#[test]
+fn unwrap_does_not_reuse_root_password_for_nested_archive() {
+    let g = TempGuard::new("cli_nested_password_scope");
+    let inner = build_zip_bytes(&[ZipEntrySpec::encrypted(
+        "secret.txt",
+        b"flag{nested_password_scope}",
+        "ctf2026",
+    )]);
+    let outer = build_zip_bytes(&[ZipEntrySpec::encrypted("inner.zip", &inner, "ctf2026")]);
+    let zip = g.write("outer.zip", &outer);
+    let output = run(&[
+        "--json",
+        "--log",
+        g.path().join("unwrap.log").to_str().unwrap(),
+        "unwrap",
+        zip.to_str().unwrap(),
+        "--threads",
+        "1",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    let value = parse_json_stdout(&output);
+    assert_envelope(&value, "unwrap", false);
+    assert_eq!(value["errors"][0]["code"], "password_not_found");
+    assert!(value["summary"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|error| error.as_str().is_some_and(
+            |message| message.contains("inner.zip") && message.contains("无可用密码")
+        )));
+    assert!(!g
+        .path()
+        .join("outer_extracted/inner_extracted/secret.txt")
+        .exists());
+}
+
+#[test]
+fn carve_nested_corruption_is_operation_failure_two() {
+    let g = TempGuard::new("cli_carve_nested_corrupt");
+    let outer = make_clean_zip_bytes(&[("inner.zip", b"PK\x03\x04not-a-valid-zip")]);
+    let carrier = g.write("carrier.png", &make_png_with_zip_tail(&outer));
+    let output = run(&[
+        "--json",
+        "--log",
+        g.path().join("carve.log").to_str().unwrap(),
+        "carve",
+        carrier.to_str().unwrap(),
+        "--deep",
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let value = parse_json_stdout(&output);
+    assert_envelope(&value, "carve", false);
+    assert_eq!(value["errors"][0]["code"], "operation_failed");
+    assert!(value["summary"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|error| error
+            .as_str()
+            .is_some_and(|message| message.contains("inner.zip"))));
+}
+
+#[test]
+fn carve_nested_missing_password_is_exit_three() {
+    let g = TempGuard::new("cli_carve_nested_password");
+    let locked = build_zip_bytes(&[ZipEntrySpec::encrypted(
+        "secret.txt",
+        b"flag{carve_locked}",
+        "zzz_carve_contract_missing_password",
+    )]);
+    let carrier = g.write("carrier.png", &make_png_with_zip_tail(&locked));
+    let output = run(&[
+        "--json",
+        "--log",
+        g.path().join("carve.log").to_str().unwrap(),
+        "carve",
+        carrier.to_str().unwrap(),
+        "--deep",
+    ]);
+
+    assert_eq!(output.status.code(), Some(3));
+    let value = parse_json_stdout(&output);
+    assert_envelope(&value, "carve", false);
+    assert_eq!(value["errors"][0]["code"], "password_not_found");
+    assert!(value["summary"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|error| error
+            .as_str()
+            .is_some_and(|message| message.contains("无可用密码"))));
 }
 
 #[test]
@@ -369,7 +490,8 @@ fn default_log_filename_and_timestamp_are_explicitly_utc() {
         .output()
         .expect("spawn scan");
     assert_eq!(output.status.code(), Some(1));
-    let _ = parse_json_stdout(&output);
+    let value = parse_json_stdout(&output);
+    assert_envelope(&value, "scan", false);
 
     let logs = g.path().join(".zco_logs");
     let entry = std::fs::read_dir(logs)

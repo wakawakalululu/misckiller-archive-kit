@@ -1,8 +1,7 @@
 //! 稳定 JSON envelope。
 //!
-//! `main.rs` 暂时以二进制内部模块加载本文件；待库入口完成迁移后可由 `lib.rs`
-//! 执行 `pub mod report;`，并以别名 `JsonReport` 重导出，避免与旧 `crate::Report`
-//! 冲突。`entries` / `results` 为兼容字段，始终序列化；`items` 按 entries、results
+//! `lib.rs` 以别名 `JsonReport` 重导出本类型，避免与旧 `crate::Report` 冲突。
+//! `entries` / `results` 为兼容字段，始终序列化；`items` 按 entries、results
 //! 顺序合并，供新调用方稳定消费。
 
 use std::time::Duration;
@@ -45,13 +44,13 @@ pub struct Envelope {
     pub results: Vec<Value>,
 }
 
-/// 新报告类型别名。库重导出时应使用 `JsonReport` 别名，直至旧 `Report` 移除。
+/// 新报告类型别名；库入口使用 `JsonReport` 别名，避免与旧 `Report` 冲突。
 pub type Report = Envelope;
 
 impl Report {
     /// 将旧库报告的各部分转换为稳定 envelope，并根据退出码补齐通用错误记录。
     ///
-    /// 不依赖旧 `Report` 类型，便于本模块未来被 `lib.rs` 直接重导出。
+    /// 不依赖旧 `Report` 类型，保持 envelope 与旧报告解耦。
     pub fn from_parts(
         command: &str,
         summary: Value,

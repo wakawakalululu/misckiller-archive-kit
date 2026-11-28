@@ -66,7 +66,7 @@ fn clip(value: &str) -> String {
 /// hex 解码（容忍空白；总长为偶数）。
 pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
     let cleaned: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-    if cleaned.len() % 2 != 0 || cleaned.is_empty() {
+    if !cleaned.len().is_multiple_of(2) || cleaned.is_empty() {
         return None;
     }
     let bytes: Vec<u8> = (0..cleaned.len())
@@ -229,17 +229,17 @@ pub fn binary_decode_candidates(bits: &str) -> Vec<Vec<u8>> {
         }
         (!out.is_empty()).then_some(out)
     };
-    if cleaned.len() % 8 == 0 {
+    if cleaned.len().is_multiple_of(8) {
         if let Some(v) = group(8, &cleaned) {
             cands.push(v);
         }
     }
-    if cleaned.len() % 7 == 0 {
+    if cleaned.len().is_multiple_of(7) {
         if let Some(v) = group(7, &cleaned) {
             cands.push(v);
         }
     }
-    if cleaned.len() % 8 != 0 {
+    if !cleaned.len().is_multiple_of(8) {
         let padded = "0".repeat(8 - cleaned.len() % 8) + &cleaned;
         if let Some(v) = group(8, &padded) {
             cands.push(v);

@@ -1,6 +1,6 @@
 //! MiscKiller Archive Kit —— CTF 杂项压缩包杀器。
 //!
-//! 提供 ZIP 伪加密检测/修复、ZipCrypto 密码爆破、压缩包雕刻（carve）、
+//! 提供 ZIP 伪加密检测/修复、ZIP/RAR/7z 密码爆破与安全递归解包、压缩包雕刻（carve）、
 //! 关键字双通道搜索与一条龙 auto 流水线。库入口 `misckiller_archive_kit`，
 //! 二进制薄壳 `misckiller` 见 `src/main.rs`。
 //!

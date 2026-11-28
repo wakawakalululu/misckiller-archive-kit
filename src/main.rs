@@ -11,7 +11,9 @@ use clap::{error::ErrorKind, Parser};
 use serde_json::{json, Value};
 
 use misckiller_archive_kit::archive::{self, ArchiveKind, EntryPassword, EntryPasswordStatus};
-use misckiller_archive_kit::carve::{unwrap_recursive_with_passwords, UnwrapLimits, UnwrapState};
+use misckiller_archive_kit::carve::{
+    is_password_error, unwrap_recursive_with_passwords, UnwrapLimits, UnwrapState,
+};
 use misckiller_archive_kit::cli::{
     Cli, Command, DEFAULT_MAX_DEPTH, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_OUTPUT_MB,
 };
@@ -351,14 +353,35 @@ fn run_unwrap(
         return Ok(CmdOutcome::new(report, EXIT_NO_ARCHIVE));
     }
 
+    let threads = if threads == 0 {
+        std::thread::available_parallelism()
+            .map(|value| value.get())
+            .unwrap_or(1)
+    } else {
+        threads
+    };
     let crack = archive::crack_archive(file, dict, threads)?;
     let mut passwords = Vec::new();
-    let mut missing_password = false;
+    let mut missing_password = crack
+        .warnings
+        .iter()
+        .any(|warning| warning.starts_with("unsupported:"));
     for entry in &crack.entries {
         match entry.status {
             EntryPasswordStatus::Plaintext => {}
             EntryPasswordStatus::Cracked => {
-                if let Some(password) = &entry.password {
+                let Some(password) = &entry.password else {
+                    return Err(KitError::msg(format!(
+                        "{} 的条目 {} 标记为已爆破但缺少密码",
+                        file.display(),
+                        entry.entry
+                    )));
+                };
+                if kind == ArchiveKind::SevenZ {
+                    if crack.archive_password.is_none() {
+                        passwords.push(EntryPassword::Archive(password.clone()));
+                    }
+                } else {
                     passwords.push(EntryPassword::Entry {
                         name: entry.entry.clone(),
                         password: password.clone(),
@@ -394,6 +417,7 @@ fn run_unwrap(
     report.summary = json!({
         "file": file.display().to_string(),
         "kind": format!("{kind:?}"),
+        "crack_warnings": crack.warnings,
         "archives": outcome.archives,
         "nested": outcome.nested_zips,
         "total_bytes": state.total_bytes,
@@ -421,18 +445,19 @@ fn run_unwrap(
         "total_bytes": state.total_bytes,
         "total_entries": state.total_entries,
     }));
-    let exit_code = if outcome
-        .errors
-        .iter()
-        .any(|error| error.starts_with("limit exceeded:"))
-    {
+    let exit_code = unwrap_exit_code(missing_password, &state, &outcome.errors);
+    Ok(CmdOutcome::new(report, exit_code))
+}
+
+fn unwrap_exit_code(missing_password: bool, state: &UnwrapState, errors: &[String]) -> i32 {
+    let password_missing = missing_password || errors.iter().any(|error| is_password_error(error));
+    if state.truncated || errors.iter().any(|error| !is_password_error(error)) {
         EXIT_OPERATION_FAILED
-    } else if missing_password {
+    } else if password_missing {
         EXIT_CRACK_FAILED
     } else {
         EXIT_OK
-    };
-    Ok(CmdOutcome::new(report, exit_code))
+    }
 }
 
 fn command_limits(max_depth: u32, max_output_mb: u64, max_entries: u64) -> KitResult<UnwrapLimits> {
@@ -570,4 +595,29 @@ fn keyword_hit_json(hit: &KeywordHit) -> Value {
         "output_path": hit.output_path.as_ref().map(|path| path.display().to_string()),
         "elapsed_ms": hit.elapsed_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_encrypted_headers_are_password_failures() {
+        assert!(is_password_error(
+            "unwrap inner.7z: unsupported: sevenz-header-encryption: 无密码无法检查"
+        ));
+        assert!(is_password_error(
+            "unwrap inner.rar: unsupported: rar-header-encryption: 无密码无法检查"
+        ));
+    }
+
+    #[test]
+    fn cracked_result_without_password_is_an_operation_failure() {
+        let error = "password inner.zip: 条目 secret.txt 标记为已解密但缺少密码";
+        assert!(!is_password_error(error));
+        assert_eq!(
+            unwrap_exit_code(false, &UnwrapState::default(), &[error.to_string()]),
+            EXIT_OPERATION_FAILED
+        );
+    }
 }

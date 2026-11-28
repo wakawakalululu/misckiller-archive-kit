@@ -24,7 +24,7 @@ use misckiller_archive_kit::crack::ZipCryptoKeys;
 use sevenz_rust2::encoder_options::AesEncoderOptions;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod, Password};
 
-// lib.rs 尚未接线新模块；集成测试 crate 提供与库入口相同的错误契约。
+// 集成测试通过 #[path] 包含源模块，并在测试 crate 根提供与库入口相同的错误契约。
 #[derive(Debug, thiserror::Error)]
 enum KitError {
     #[error("IO error: {0}")]
@@ -649,7 +649,7 @@ fn zip_candidate_header_collision_does_not_hide_the_correct_password() {
 
     let dict = temp.path().join("dict.txt");
     fs::write(&dict, format!("{collision}\n{correct}\n")).unwrap();
-    let result = archive::crack_archive(&path, Some(&dict), 1).unwrap();
+    let result = archive::crack_archive(&path, Some(&dict), 2).unwrap();
     assert_eq!(result.archive_password.as_deref(), Some(correct));
 }
 
@@ -1468,7 +1468,7 @@ fn crack_archive_verifies_rar_and_sevenz_without_writing_candidates() {
             Some("rar-secret"),
         ),
     );
-    let result = archive::crack_archive(&rar, Some(&dict), 1).unwrap();
+    let result = archive::crack_archive(&rar, Some(&dict), 2).unwrap();
     assert_eq!(result.archive_password.as_deref(), Some("rar-secret"));
     assert_eq!(
         result.entries[0].status,
@@ -1476,7 +1476,7 @@ fn crack_archive_verifies_rar_and_sevenz_without_writing_candidates() {
     );
 
     let seven = write_fixture(&temp, "encrypted.7z", &encrypted_sevenz_bytes(false));
-    let result = archive::crack_archive(&seven, Some(&dict), 1).unwrap();
+    let result = archive::crack_archive(&seven, Some(&dict), 2).unwrap();
     assert_eq!(result.archive_password.as_deref(), Some("seven-secret"));
     assert_eq!(
         result.entries[0].status,

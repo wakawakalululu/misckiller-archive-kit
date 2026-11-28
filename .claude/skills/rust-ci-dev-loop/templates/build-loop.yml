@@ -31,6 +31,15 @@ jobs:
     name: quality（fmt / check / clippy / test）
     runs-on: ubuntu-latest
     steps:
+      - name: 开发分支门禁
+        env:
+          PUBLISH_REF: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          case "$PUBLISH_REF" in
+            dev|agent/*) echo "[branch] 允许开发分支: $PUBLISH_REF" ;;
+            *) echo "[branch][错误] build-loop 只允许 dev 或 agent/**。" >&2; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -174,8 +183,18 @@ jobs:
           rollback() {
             local code=$?
             trap - EXIT
-            if [ "$code" -ne 0 ] && [ "$restore" -eq 1 ] && find "$backup" -type f -print -quit | grep -q .; then
-              gh release upload "$tag" "$backup"/* --clobber || true
+            if [ "$code" -ne 0 ] && gh release view "$tag" >/dev/null 2>&1; then
+              echo "[发布回滚] 恢复发布前资产集合。" >&2
+              local current
+              current="$(mktemp)"
+              gh release view "$tag" --json assets --jq '.assets[].name' > "$current" || true
+              while IFS= read -r asset; do
+                [ -n "$asset" ] && gh release delete-asset "$tag" "$asset" --yes || true
+              done < "$current"
+              if [ "$restore" -eq 1 ] && find "$backup" -maxdepth 1 -type f ! -name 'asset-names.txt' -print -quit | grep -q .; then
+                find "$backup" -maxdepth 1 -type f ! -name 'asset-names.txt' -exec gh release upload "$tag" {} --clobber \; || \
+                  echo "[发布回滚][警告] 自动恢复失败，请使用 rollback artifact。" >&2
+              fi
             fi
             exit "$code"
           }
@@ -186,3 +205,12 @@ jobs:
             gh release create "$tag" dist/* --target "$PUBLISH_SHA" --prerelease --title "dev-latest 循环构建"
           fi
           trap - EXIT
+
+      - name: 发布失败时留存上一批资产备份
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-latest-rollback-${{ github.run_id }}
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/dev-latest-backup/*
+          retention-days: 7

@@ -358,6 +358,33 @@ fn recursive_missing_password_is_reported_in_outcome_errors() {
 }
 
 #[test]
+fn recursive_symlink_warning_is_not_an_operation_error() {
+    let temp = TempGuard::new("recursive_symlink_warning");
+    let archive = temp.write(
+        "links.zip",
+        &build_zip_bytes(&[
+            ZipEntrySpec::stored("plain.txt", b"plain"),
+            ZipEntrySpec::symlink("link", "../outside"),
+        ]),
+    );
+    let mut state = UnwrapState::default();
+    let outcome = carve::unwrap_recursive(
+        &archive,
+        None,
+        &UnwrapLimits::default(),
+        0,
+        &mut state,
+        &mut Vec::new(),
+    )
+    .expect("symlink-limited unwrap");
+
+    assert_eq!(state.skipped_symlinks, 1);
+    assert!(outcome.errors.is_empty(), "errors={:?}", outcome.errors);
+    assert!(temp.path().join("links_extracted/plain.txt").is_file());
+    assert!(!temp.path().join("links_extracted/link").exists());
+}
+
+#[test]
 fn keyword_hits_keep_optional_context_for_plain_files() {
     let mut searcher = keywords::KeywordSearcher::new(&[]).expect("keyword searcher");
     let hits = searcher.search(b"flag{plain_context}", Path::new("plain.txt"));
@@ -414,8 +441,12 @@ fn scanner_and_auto_preserve_native_inspection_errors() {
         .iter()
         .any(|error| { error.contains("broken.rar") && error.starts_with("inspect ") }));
 
+    let scan = scanner::scan_cmd(temp.path(), Some(scanner::DEFAULT_MAX_SIZE))
+        .expect("scan command broken RAR");
+    assert_eq!(scan.exit_code, EXIT_FIX_FAILED);
+
     let outcome = auto::auto_run(temp.path(), None, &[]).expect("auto broken RAR");
-    assert_eq!(outcome.exit_code, EXIT_CRACK_FAILED);
+    assert_eq!(outcome.exit_code, EXIT_FIX_FAILED);
     assert!(outcome.report.summary["errors"]
         .as_array()
         .expect("errors array")
@@ -681,6 +712,7 @@ fn auto_shared_limit_stops_carve_product_recursion() {
 
     assert_eq!(outcome.report.summary["unwrapped_entries"], 2);
     assert!(outcome.report.summary["truncated"].as_bool().unwrap());
+    assert_eq!(outcome.exit_code, EXIT_FIX_FAILED);
     assert!(outcome.report.summary["errors"]
         .as_array()
         .unwrap()
