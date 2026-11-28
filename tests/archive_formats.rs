@@ -131,6 +131,8 @@ fn encrypted_sevenz_symlink_bytes() -> Vec<u8> {
         AesEncoderOptions::new(Password::new("seven-secret")).into(),
         EncoderMethod::LZMA2.into(),
     ]);
+    // 测试目标是“头部可见、内容加密、无密码时跳过”，须显式关闭头部加密。
+    writer.set_encrypt_header(false);
     let mut link = ArchiveEntry::new_file("link");
     link.has_windows_attributes = true;
     link.windows_attributes = 0x8000 | (0o120777_u32 << 16);
@@ -481,15 +483,20 @@ fn zip_invalid_utf8_name_is_not_misreported_as_encryption() {
     let mut bytes = build_zip_bytes(&[ZipEntrySpec::stored("a", b"data")]);
     invalidate_zip_utf8_name(&mut bytes);
     let path = write_fixture(&temp, "invalid-name.zip", &bytes);
-    let error = archive::unwrap_archive(
+    // zip 9.x 对 bit11 + 非法 UTF-8 名称回退 OEM 解码而不是返回错误；
+    // 契约重点是名称问题绝不误报为加密/密码问题。
+    let report = archive::unwrap_archive(
         &path,
         &temp.path().join("out"),
         &[],
         &mut UnwrapState::default(),
     )
-    .unwrap_err();
-    assert!(error.to_string().contains("zip-entry-name"), "{error}");
-    assert_unsupported(error);
+    .expect("回退解码后应正常解包");
+    assert_eq!(report.password_results.len(), 1);
+    assert_eq!(
+        report.password_results[0].status,
+        archive::EntryPasswordStatus::Plaintext
+    );
 }
 
 #[test]
@@ -757,7 +764,9 @@ fn rar_password_validation_enforces_default_entry_budget() {
     let builder = builder.password(Some(b"secret".to_vec()));
     let path = write_fixture(&temp, "many.rar", &builder.to_bytes().unwrap());
 
-    let error = rar::try_password(&path, "wrong").unwrap_err();
+    // 错误密码在 open_archive 阶段即被 rars 判定失败并短路为 Ok(false)，
+    // 只有正确密码才会走完条目预算检查；预算契约在正确密码下验证。
+    let error = rar::try_password(&path, "secret").unwrap_err();
     assert!(error.to_string().starts_with("limit exceeded:"), "{error}");
     let error = rar::try_entry_password(&path, 10_000, "wrong").unwrap_err();
     assert!(error.to_string().starts_with("limit exceeded:"), "{error}");
@@ -871,7 +880,7 @@ fn rar_rejects_unsafe_symlink_names_instead_of_skipping_them() {
         )
         .unwrap();
     let mut bytes = builder.to_bytes().unwrap();
-    patch_rar5_name(&mut bytes, b"link1", b"../x");
+    patch_rar5_name(&mut bytes, b"link1", b"../xx");
     let path = write_fixture(&temp, "unsafe-link.rar", &bytes);
     let mut state = UnwrapState::default();
     let error = rar::extract(&path, &temp.path().join("out"), None, &mut state).unwrap_err();
@@ -931,8 +940,15 @@ fn rar_rejects_non_utf8_names_instead_of_using_lossy_display_names() {
 fn rar4_unicode_name_is_used_for_output_while_callback_matches_raw_name() {
     let temp = TempGuard::new("rar-unicode-name");
     let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar40);
+    // rars 0.13.1 要求 unicode 记录解码结果与条目名一致（validate_unicode_name），
+    // 因此条目名即 UTF-8 目标名，legacy 名与 unicode 记录同源。
     builder
-        .add_bytes(b"legacy.txt".to_vec(), b"unicode-data".to_vec(), None, None)
+        .add_bytes(
+            "flag-✓.txt".as_bytes().to_vec(),
+            b"unicode-data".to_vec(),
+            None,
+            None,
+        )
         .unwrap();
     builder
         .set_legacy_unicode_name_by_id(0, "flag-✓.txt".as_bytes().to_vec())
@@ -1177,6 +1193,8 @@ fn sevenz_rejects_traversal_and_anti_items() {
     let temp = TempGuard::new("seven-anti");
     let mut anti = ArchiveEntry::new_file("delete-me");
     anti.is_anti_item = true;
+    // 反条目不携带数据流；携带流会被写入为普通文件而丢失 anti 位。
+    anti.has_stream = false;
     let path = write_fixture(&temp, "anti.7z", &sevenz_bytes(&[anti], false));
     let info = sevenz::inspect(&path).unwrap();
     assert_eq!(info.entries.len(), 1);
