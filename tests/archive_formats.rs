@@ -634,7 +634,10 @@ fn zip_corrupt_encrypted_entry_is_not_reported_as_missing_password() {
     // 损坏数据不得被误报为已破解；authoritative 密码下的升级已由上方
     // unwrap 路径覆盖。
     let result = archive::crack_archive(&path, Some(&dict), 1).unwrap();
-    assert_eq!(result.entries[0].status, EntryPasswordStatus::NotFound);
+    assert_eq!(
+        result.entries[0].status,
+        archive::EntryPasswordStatus::NotFound
+    );
     assert_eq!(result.archive_password, None);
 }
 
