@@ -140,7 +140,7 @@ scan
 | --- | --- |
 | 修复副本 | `_misckiller_work/fixed/` |
 | carve 文件 | `_misckiller_work/carved/` |
-| 解包目录 | 对应归档同目录 `<stem>_extracted/` |
+| 解包目录 | `_misckiller_work/run-<id>/unwrapped/<归档 stem>/` |
 | 日志 | `.zco_logs/` 或 `--log PATH` |
 
 原始归档默认保留。auto 的扫描与 carve 会排除工作目录以避免重复处理，关键字搜索又包含工作目录，以搜索修复、carve 与解包产物。

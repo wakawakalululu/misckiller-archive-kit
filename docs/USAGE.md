@@ -228,7 +228,7 @@ misckiller --json auto . --pattern 'DASCTF\{.*?\}' > auto.json
 | --- | --- |
 | 修复副本 | `_misckiller_work/fixed/<扁平化相对路径>.fixed.zip` |
 | carve 产物 | `_misckiller_work/carved/` |
-| 解包目录 | 对应归档同目录 `<stem>_extracted/` |
+| 解包目录 | `_misckiller_work/run-<id>/unwrapped/<归档 stem>/` |
 | 日志 | `.zco_logs/<UTC时间戳>-UTC.log` 或 `--log PATH` |
 
 - carve 阶段排除 `_misckiller_work`，避免重复处理；搜索阶段包含该目录，确保产物中的 flag 可被搜到。
