@@ -154,6 +154,8 @@ fn sevenz_bytes(entries: &[(&str, &[u8])], password: Option<&str>) -> Vec<u8> {
             AesEncoderOptions::new(Password::new(password)).into(),
             EncoderMethod::LZMA2.into(),
         ]);
+        // 内容加密、头部保持可见：scanner 需要在无密码下读到条目与加密状态。
+        writer.set_encrypt_header(false);
     }
     for (name, data) in entries {
         writer
