@@ -572,7 +572,11 @@ fn verify_zip_candidate(
                 "limit exceeded during ZIP password verification: {error}"
             ))));
         }
-        if is_zip_password_io_error(&error) {
+        // zip 9.x 的 Crc32Reader 在流尾校验 CRC：错误密码解出的乱码读完整流后
+        // 在 EOF 抛出 InvalidData("Invalid checksum")——这是最常见的错误密码
+        // 签名，必须按候选淘汰处理，否则全部候选失败时会把"密码未找到"
+        // （退出码 3）误报成操作失败（退出码 2）。
+        if is_zip_password_io_error(&error) || is_zip_checksum_error(&error) {
             return Ok(false);
         }
         return Err(CandidateError::Retryable(error.into()));
@@ -596,7 +600,13 @@ fn verify_zip_candidate(
 
 /// zip 9.x 的 ZipCrypto 校验字节不匹配返回
 /// `ZipError::Io(InvalidData("Invalid checksum"))` 而不是 `InvalidPassword`；
+/// Crc32Reader 在流尾校验 CRC 失败时抛出同签名的 io::Error。
 /// 两者都等同于"密码错误"，按候选淘汰处理，不得升级为致命错误。
+fn is_zip_checksum_error(error: &io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::InvalidData
+        && error.to_string().contains("Invalid checksum")
+}
+
 fn is_zip_wrong_password_error(error: &zip::result::ZipError) -> bool {
     match error {
         zip::result::ZipError::InvalidPassword => true,
