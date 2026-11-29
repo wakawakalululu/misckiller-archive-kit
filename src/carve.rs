@@ -708,9 +708,19 @@ fn recursive_unwrap(
     hits_out: &mut Vec<CarveHit>,
     outcome: &mut UnwrapOutcome,
 ) {
-    if state.truncated {
+    if state.truncated
+        || state.total_entries >= limits.max_entries
+        || state.total_bytes >= limits.max_total_bytes
+    {
+        // 预算恰好用满时 truncated 尚未置位（reserve 只在超额时置位），
+        // 必须在此先行停止：解包目录不能在预算检查之前创建。
+        state.truncated = true;
         outcome.errors.push(format!(
-            "limit exceeded: 共享状态已停止，跳过 {}",
+            "limit exceeded: 共享预算已满（entries={}/{}, bytes={}/{}），跳过 {}",
+            state.total_entries,
+            limits.max_entries,
+            state.total_bytes,
+            limits.max_total_bytes,
             archive_path.display()
         ));
         return;
