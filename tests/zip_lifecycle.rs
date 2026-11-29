@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::io::Read;
 use std::path::PathBuf;
 
 use common::{
@@ -406,7 +407,6 @@ fn parse_and_fix_prefixed_zip64_uses_zip64_offsets() {
     let cd_size = (zip.len() - cdh_start) as u64;
 
     // 经典 EOCD：满值占位，迫使解析器走 ZIP64 路径。
-    let eocd_offset = zip.len() as u64;
     zip.extend_from_slice(b"PK\x05\x06");
     zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // disk
     zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // cd disk
