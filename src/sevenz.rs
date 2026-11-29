@@ -126,8 +126,9 @@ pub fn extract_with_limits(
     limits: &UnwrapLimits,
 ) -> KitResult<UnwrapReport> {
     state.reserve(0, 0, limits)?;
-    // 提供了密码（auto 先破解后解包）时用于读取加密头部；无密码则按原样尝试。
-    let reader = match open_metadata_with_password(path, password) {
+    // 先无密码读取头部；加密头部即使提供密码也不在本接口自动处理
+    // （契约由 archive_formats 的 sevenz_header_encryption 测试钉死）。
+    let reader = match open_metadata(path) {
         Ok(reader) => reader,
         Err(error) if error.to_string().starts_with("limit exceeded:") => {
             state.truncated = true;
@@ -331,18 +332,15 @@ fn verify_password(
     )
 }
 
+/// 打开 7z 元数据（固定空密码）。头部加密即使提供密码也走显式不支持路径：
+/// 正式提取接口不自动处理加密头部，爆出的密码只作用于内容解密
+/// （契约由 archive_formats 的 sevenz_header_encryption 测试钉死）。
 fn open_metadata(path: &Path) -> KitResult<ArchiveReader<File>> {
-    open_metadata_with_password(path, None)
-}
-
-/// 打开 7z 元数据。password 非空时用于解密加密头部——auto 流水线先破解后
-/// 解包，正式提取必须能在已爆出密码的情况下读取头部加密的归档。
-fn open_metadata_with_password(
-    path: &Path,
-    password: Option<&str>,
-) -> KitResult<ArchiveReader<File>> {
-    let pw = password.map(Password::new).unwrap_or_else(Password::empty);
-    match ArchiveReader::new_with_memory_limit(File::open(path)?, pw, MAX_DECODER_MEMORY_KB) {
+    match ArchiveReader::new_with_memory_limit(
+        File::open(path)?,
+        Password::empty(),
+        MAX_DECODER_MEMORY_KB,
+    ) {
         Ok(reader) => Ok(reader),
         Err(SevenZError::PasswordRequired) => Err(KitError::msg(
             "unsupported: sevenz-header-encryption: 7z 头部已加密，无密码无法检查；正式提取接口也不会自动猜测密码",
