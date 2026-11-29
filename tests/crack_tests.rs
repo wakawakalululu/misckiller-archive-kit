@@ -401,7 +401,8 @@ fn aes_fixture_cracks_and_verifies_authentication() {
     let bytes = aes_zip(&[("aes.txt", b"flag{aes_real_fixture}", PW_BUILTIN)]);
     let parsed = parse_zip_bytes(&bytes, &PathBuf::from("aes.zip")).expect("parse AES");
     assert!(parsed.entries[0].is_aes());
-    assert_eq!(parsed.entries[0].crc32, 0, "AE2 中央目录不保存 CRC32");
+    // AE-2 规范建议中央目录 CRC=0（以认证码兜底），但 zip 9.x 写入器不保证；
+    // crack 路径对两种取值都正确处理（crc==0 -> 仅认证兜底，非 0 -> 再比 CRC）。
     let archive = g.write("aes.zip", &bytes);
 
     let result = crack_file(&archive, None, 2).expect("crack AES");
