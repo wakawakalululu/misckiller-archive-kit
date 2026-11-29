@@ -146,11 +146,23 @@ fn excluded(exclude: &[(u64, u64)], off: usize) -> bool {
 /// 本体是多条目 zip 时，第 2 个条目起的本地头、中央目录头与 EOCD 的字节
 /// 签名会被嵌入扫描误当载荷（span=None 时切至文件尾 → 巨型垃圾副本），
 /// 必须跳过。本体不是 zip 或解析失败时返回空表（嵌入扫描照常）。
+///
+/// 判定"本体是 zip"的依据：第一个条目的本地头位于绝对偏移 0
+/// （ZipInfo.lfh_offset 含 archive_base）。PNG/JPG 等载体尾部粘着的完整
+/// zip 同样能被 parse_zip_bytes 成功解析，但其首个 LFH 位于载体长度处——
+/// 那是嵌入载荷而非本体结构，必须照常切出。
 fn self_zip_exclude(data: &[u8]) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     let Ok(info) = crate::zipinfo::parse_zip_bytes(data, &PathBuf::from("self.zip")) else {
         return out;
     };
+    let body_is_zip = info
+        .entries
+        .first()
+        .is_some_and(|entry| entry.local_found && entry.lfh_offset == 0);
+    if !body_is_zip {
+        return out;
+    }
     for e in &info.entries {
         if e.local_found {
             out.push((e.lfh_offset, e.lfh_offset + 30));
