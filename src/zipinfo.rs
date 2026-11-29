@@ -276,23 +276,28 @@ fn zip64_record_at(data: &[u8], off: usize, locator_off: usize) -> Option<Zip64R
     if record_end > locator_off || record_end > data.len() {
         return None;
     }
+    // APPNOTE ZIP64 EOCD 记录字段：entries@32、cd_size@40、cd_offset@48
+    // （sig 4 + size 8 + version 2 + version 2 + disk 4 + cd disk 4）。
     Some(Zip64Record {
         offset: off as u64,
         stored_offset: 0,
-        entries_total: rd_u64(data, off + 36)?,
-        cd_size: rd_u64(data, off + 44)?,
-        cd_offset: rd_u64(data, off + 52)?,
+        entries_total: rd_u64(data, off + 32)?,
+        cd_size: rd_u64(data, off + 40)?,
+        cd_offset: rd_u64(data, off + 48)?,
     })
 }
 
-/// 定位 ZIP64 EOCD：locator 中的偏移可能是绝对偏移，也可能相对 prefix。
+/// 定位 ZIP64 EOCD：locator 位于文件尾 20 字节（APPNOTE 顺序
+/// [CD][EOCD][ZIP64 EOCD][locator][EOF]），其偏移可能是绝对值、
+/// 相对 prefix，或在 prefix 场景下因前移而失效——后者由
+/// find_all 兜底扫描覆盖。
 fn locate_zip64_record(
     data: &[u8],
     eocd_off: u64,
     warnings: &mut Vec<String>,
 ) -> Option<Zip64Record> {
-    let eocd = usize::try_from(eocd_off).ok()?;
-    let locator_off = eocd.checked_sub(20)?;
+    let _ = eocd_off;
+    let locator_off = data.len().checked_sub(20)?;
     if rd_u32(data, locator_off) != Some(SIG_EOCD64_LOC) {
         return None;
     }
@@ -467,8 +472,9 @@ pub fn parse_zip_bytes(data: &[u8], source: &Path) -> KitResult<ZipInfo> {
     let mut cd_size = rd_u32(data, eocd + 12).unwrap_or(0) as u64;
     let mut cd_offset = rd_u32(data, eocd + 16).unwrap_or(0) as u64;
     let saturated = cd_offset == 0xFFFF_FFFF || entries_total == 0xFFFF || cd_size == 0xFFFF_FFFF;
+    // locator 位于文件尾 20 字节（APPNOTE），不在 classic EOCD 之前。
     let locator_present =
-        eocd.checked_sub(20).and_then(|off| rd_u32(data, off)) == Some(SIG_EOCD64_LOC);
+        data.len().checked_sub(20).and_then(|off| rd_u32(data, off)) == Some(SIG_EOCD64_LOC);
     let zip64_record = locate_zip64_record(data, eocd_off, &mut warnings);
     let zip64 = saturated || locator_present || zip64_record.is_some();
     if let Some(record) = zip64_record {

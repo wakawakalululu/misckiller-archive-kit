@@ -3,7 +3,6 @@
 
 mod common;
 
-use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 
 use common::{
@@ -18,7 +17,6 @@ use misckiller_archive_kit::{
     EXIT_FIX_FAILED, EXIT_NO_ARCHIVE, EXIT_OK, VERDICT_CLEAN, VERDICT_INCONSISTENT, VERDICT_PSEUDO,
     VERDICT_REAL,
 };
-use zip::ZipWriter;
 
 /// 手写构造器产物：单 Stored 条目 hello.txt（内容 "hello world"）。
 fn hello_zip_bytes() -> Vec<u8> {
@@ -355,19 +353,85 @@ fn parse_prefixed_zip_with_absolute_offsets_does_not_double_apply_base() {
 
 #[test]
 fn parse_and_fix_prefixed_zip64_uses_zip64_offsets() {
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut writer = ZipWriter::new(&mut cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored)
-            .large_file(true);
-        writer
-            .start_file("zip64.txt", options)
-            .expect("start zip64");
-        writer.write_all(b"zip64 payload").expect("write zip64");
-        writer.finish().expect("finish zip64");
-    }
-    let mut zip = cursor.into_inner();
+    // zip 9.x 写入器对 小文件 不再生成 ZIP64 结构（large_file 只在超过
+    // 4GiB 阈值时生效），因此手工构造最小 ZIP64 fixture：zip64 extra
+    // （0x0001）占位尺寸 + 经典 EOCD 满值 + ZIP64 EOCD/locator。
+    let name = b"zip64.txt";
+    let payload = b"zip64 payload";
+    let crc: u32 = 0xf400_ecd6; // crc32("zip64 payload")
+
+    let mut zip = Vec::new();
+    // LFH：真实 32 位尺寸（解析器只校验 LFH 签名与位置）。
+    zip.extend_from_slice(b"PK\x03\x04");
+    zip.extend_from_slice(&45u16.to_le_bytes()); // version needed
+    zip.extend_from_slice(&0u16.to_le_bytes()); // flags
+    zip.extend_from_slice(&0u16.to_le_bytes()); // method = stored
+    zip.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    zip.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // csize
+    zip.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // usize
+    zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    zip.extend_from_slice(name);
+    zip.extend_from_slice(payload);
+
+    // CDH：占位 0xFFFFFFFF + zip64 extra（usize -> csize -> lfh_offset）。
+    let cd_offset = zip.len() as u64;
+    let cdh_start = zip.len();
+    zip.extend_from_slice(b"PK\x01\x02");
+    zip.extend_from_slice(&45u16.to_le_bytes()); // version made by
+    zip.extend_from_slice(&45u16.to_le_bytes()); // version needed
+    zip.extend_from_slice(&0u16.to_le_bytes()); // flags（稍后置位 bit0）
+    zip.extend_from_slice(&0u16.to_le_bytes()); // method
+    zip.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    zip.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // csize 占位
+    zip.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // usize 占位
+    zip.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    zip.extend_from_slice(&(24u16 + 4).to_le_bytes()); // extra len
+    zip.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // disk start
+    zip.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+    zip.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+    zip.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // lfh offset 占位
+    zip.extend_from_slice(name);
+    // zip64 extra：usize -> csize -> lfh_offset。
+    zip.extend_from_slice(&0x0001u16.to_le_bytes());
+    zip.extend_from_slice(&24u16.to_le_bytes());
+    zip.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    zip.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    zip.extend_from_slice(&0u64.to_le_bytes());
+    let cd_size = (zip.len() - cdh_start) as u64;
+
+    // 经典 EOCD：满值占位，迫使解析器走 ZIP64 路径。
+    let eocd_offset = zip.len() as u64;
+    zip.extend_from_slice(b"PK\x05\x06");
+    zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // disk
+    zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // cd disk
+    zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // entries (disk)
+    zip.extend_from_slice(&0xFFFFu16.to_le_bytes()); // entries total
+    zip.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // cd size
+    zip.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // cd offset
+    zip.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    // ZIP64 EOCD 记录 + locator。
+    let zip64_eocd_offset = zip.len() as u64;
+    zip.extend_from_slice(b"PK\x06\x06");
+    zip.extend_from_slice(&44u64.to_le_bytes()); // record size
+    zip.extend_from_slice(&45u16.to_le_bytes()); // version made by
+    zip.extend_from_slice(&45u16.to_le_bytes()); // version needed
+    zip.extend_from_slice(&0u32.to_le_bytes()); // disk
+    zip.extend_from_slice(&0u32.to_le_bytes()); // cd disk
+    zip.extend_from_slice(&1u64.to_le_bytes()); // entries (disk)
+    zip.extend_from_slice(&1u64.to_le_bytes()); // entries total
+    zip.extend_from_slice(&cd_size.to_le_bytes());
+    zip.extend_from_slice(&cd_offset.to_le_bytes());
+    zip.extend_from_slice(b"PK\x06\x07");
+    zip.extend_from_slice(&0u32.to_le_bytes()); // eocd64 disk
+    zip.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
+    zip.extend_from_slice(&1u32.to_le_bytes()); // total disks
     let zip64_info = parse_zip_bytes(&zip, &PathBuf::from("zip64.zip")).expect("parse zip64");
     assert!(zip64_info.zip64, "large_file(true) 必须生成 ZIP64 结构");
     patch_central_bit0(&mut zip);
