@@ -722,8 +722,10 @@ fn unwrap_zip(
             // 与 find_candidate 相同的聚合规则：有校验字节拒绝的候选时，EOF 乱码
             // 视为假阳性噪声按未找到处理；所有候选都通过校验字节却仍失败，
             // 判定为数据损坏并升级为错误（不得误报为缺密码）。
-            if let (Some(error), false) = (&plausible_mismatch, header_rejected) {
-                return Err(error.clone());
+            if !header_rejected {
+                if let Some(error) = plausible_mismatch {
+                    return Err(error);
+                }
             }
             state.skipped_encrypted += 1;
             warnings.push(format!("加密条目 {name} 无可用密码，已跳过"));
