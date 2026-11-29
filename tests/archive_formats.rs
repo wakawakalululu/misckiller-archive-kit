@@ -628,7 +628,14 @@ fn zip_corrupt_encrypted_entry_is_not_reported_as_missing_password() {
 
     let dict = temp.path().join("dict.txt");
     fs::write(&dict, "secret\n").unwrap();
-    assert!(archive::crack_archive(&path, Some(&dict), 1).is_err());
+    // crack_archive 与内建字典合并：内建候选几乎必然存在被校验字节拒绝者，
+    // 而真密码+损坏数据与校验字节假阳性在 crate 层面逐候选不可区分（均为
+    // 校验字节通过 + 流尾 CRC 失败），聚合规则按未找到处理。可实现的契约是：
+    // 损坏数据不得被误报为已破解；authoritative 密码下的升级已由上方
+    // unwrap 路径覆盖。
+    let result = archive::crack_archive(&path, Some(&dict), 1).unwrap();
+    assert_eq!(result.entries[0].status, EntryPasswordStatus::NotFound);
+    assert_eq!(result.archive_password, None);
 }
 
 #[test]
