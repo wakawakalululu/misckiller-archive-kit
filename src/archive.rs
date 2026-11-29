@@ -454,8 +454,8 @@ fn crack_zip(
         let found = find_candidate(candidate_pool, candidates, |candidate| {
             verify_zip_candidate(path, index, candidate, &UnwrapLimits::default())
         })?;
-        // 非密码错误（损坏、CRC、限额或不支持的压缩方法）由 find_candidate
-        // 按字典顺序保留并传播，不会误报为“密码未找到”。
+        // 聚合规则见 find_candidate：有校验字节拒绝的候选时，假阳性乱码按未找到
+        // 处理；全部候选通过校验字节却仍失败（数据损坏）才升级为错误。
         result.entries.push(EntryPasswordResult {
             entry: name,
             password: found.clone(),
@@ -486,14 +486,19 @@ fn crack_zip(
     Ok(())
 }
 
+/// 候选验证失败分类。
 enum CandidateError {
+    /// 结构性/环境错误，直接终止候选验证。
     Fatal(KitError),
-    Retryable(KitError),
+    /// 校验字节已通过（by_index_decrypt 成功）但流 CRC 或解码失败。两种可能：
+    /// 真密码+损坏数据，或校验字节假阳性（1/256~1/512）。二者逐候选不可区分，
+    /// 由调用方聚合判定：字典中存在被校验字节明确拒绝的候选时按假阳性淘汰；
+    /// 所有候选都通过校验字节却仍失败时判定为数据损坏并升级为错误。
+    PlausibleMismatch(KitError),
 }
 
 /// 按字典顺序选择首个成功候选；并行仅发生在有界 chunk 内，且不会让后续 chunk
-/// 在已得到确定性结果后继续执行。错误按串行语义归并：按顺序扫描 chunk 结果，
-/// 首个成功之前的 Fatal 返回，Retryable 仅在没有任何成功候选时升级。
+/// 在已得到确定性结果后继续执行。聚合规则见 [`CandidateError::PlausibleMismatch`]。
 fn find_candidate<F>(
     pool: Option<&ThreadPool>,
     candidates: &[String],
@@ -509,7 +514,8 @@ where
         })
         .unwrap_or(1)
         .max(1);
-    let mut integrity_error = None;
+    let mut plausible_mismatch: Option<KitError> = None;
+    let mut header_rejected = false;
     for chunk in candidates.chunks(chunk_size) {
         let outcomes: Vec<(&String, Result<bool, CandidateError>)> = match pool {
             Some(pool) => pool.install(|| {
@@ -526,19 +532,23 @@ where
         for (candidate, outcome) in outcomes {
             match outcome {
                 Ok(true) => return Ok(Some(candidate.clone())),
-                Ok(false) => {}
+                // 校验字节拒绝：确凿的错误密码。
+                Ok(false) => header_rejected = true,
                 Err(CandidateError::Fatal(error)) => return Err(error),
-                Err(CandidateError::Retryable(error)) => {
-                    if integrity_error.is_none() {
-                        integrity_error = Some(error);
+                Err(CandidateError::PlausibleMismatch(error)) => {
+                    if plausible_mismatch.is_none() {
+                        plausible_mismatch = Some(error);
                     }
                 }
             }
         }
     }
-    match integrity_error {
-        Some(error) => Err(error),
-        None => Ok(None),
+    match (plausible_mismatch, header_rejected) {
+        // 存在被校验字节明确拒绝的候选：EOF 乱码是假阳性噪声，按未找到处理。
+        (Some(_), true) => Ok(None),
+        // 所有候选都通过校验字节却仍失败：数据损坏，升级为错误。
+        (Some(error), false) => Err(error),
+        (None, _) => Ok(None),
     }
 }
 
@@ -553,6 +563,7 @@ fn verify_zip_candidate(
         zip::ZipArchive::new(file).map_err(|error| CandidateError::Fatal(map_zip_error(error)))?;
     let mut file = match archive.by_index_decrypt(index, password.as_bytes()) {
         Ok(file) => file,
+        // 校验字节不匹配：确凿的错误密码（zip 9.x 返回 InvalidPassword）。
         Err(error) if is_zip_wrong_password_error(&error) => return Ok(false),
         Err(error) => return Err(CandidateError::Fatal(map_zip_error(error))),
     };
@@ -572,27 +583,18 @@ fn verify_zip_candidate(
                 "limit exceeded during ZIP password verification: {error}"
             ))));
         }
-        // zip 9.x 的 Crc32Reader 在流尾校验 CRC：错误密码解出的乱码读完整流后
-        // 在 EOF 抛出 InvalidData("Invalid checksum")——这是最常见的错误密码
-        // 签名，必须按候选淘汰处理，否则全部候选失败时会把"密码未找到"
-        // （退出码 3）误报成操作失败（退出码 2）。
-        if is_zip_password_io_error(&error) || is_zip_checksum_error(&error) {
-            return Ok(false);
-        }
-        return Err(CandidateError::Retryable(error.into()));
+        // 校验字节已通过才走到这里：zip 9.x 的 Crc32Reader 在流尾校验 CRC，
+        // 错误密码的假阳性或损坏数据都会在 EOF 抛出
+        // InvalidData("Invalid checksum")。归入 PlausibleMismatch 交由聚合判定。
+        return Err(CandidateError::PlausibleMismatch(error.into()));
     }
     writer
         .flush()
         .map_err(|error| CandidateError::Fatal(error.into()))?;
     if writer.written() == expected_size && expected_crc.is_none_or(|crc| writer.crc32() == crc) {
         Ok(true)
-    } else if writer.written() == expected_size {
-        // 完整解码但 CRC 不匹配：ZipCrypto+Stored 的错误密码必然如此（乱码
-        // 也有正确长度），与 crack.rs 的既有语义一致——按候选淘汰处理，
-        // 不得升级为完整性错误而把“密码未找到”误报成操作失败。
-        Ok(false)
     } else {
-        Err(CandidateError::Retryable(KitError::msg(
+        Err(CandidateError::PlausibleMismatch(KitError::msg(
             "zip-entry-size: 候选密码解码输出或 CRC32 与声明不一致",
         )))
     }
@@ -602,11 +604,7 @@ fn verify_zip_candidate(
 /// `ZipError::Io(InvalidData("Invalid checksum"))` 而不是 `InvalidPassword`；
 /// Crc32Reader 在流尾校验 CRC 失败时抛出同签名的 io::Error。
 /// 两者都等同于"密码错误"，按候选淘汰处理，不得升级为致命错误。
-fn is_zip_checksum_error(error: &io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::InvalidData
-        && error.to_string().contains("Invalid checksum")
-}
-
+/// 校验字节不匹配（zip 9.x 返回 InvalidPassword）：确凿的错误密码。
 fn is_zip_wrong_password_error(error: &zip::result::ZipError) -> bool {
     match error {
         zip::result::ZipError::InvalidPassword => true,
@@ -616,13 +614,6 @@ fn is_zip_wrong_password_error(error: &zip::result::ZipError) -> bool {
         }
         _ => false,
     }
-}
-
-fn is_zip_password_io_error(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .and_then(|source| source.downcast_ref::<zip::result::ZipError>())
-        .is_some_and(|error| matches!(error, zip::result::ZipError::InvalidPassword))
 }
 
 fn unwrap_zip(
@@ -699,7 +690,8 @@ fn unwrap_zip(
             EntryPassword::Entry { .. } => 2,
         });
         let mut selected = None;
-        let mut integrity_error = None;
+        let mut plausible_mismatch: Option<KitError> = None;
+        let mut header_rejected = false;
         for mapping in ordered_candidates {
             let password = match mapping {
                 EntryPassword::Archive(password) | EntryPassword::Entry { password, .. } => {
@@ -717,18 +709,21 @@ fn unwrap_zip(
                     selected = Some(password);
                     break;
                 }
-                Ok(false) => {}
+                Ok(false) => header_rejected = true,
                 Err(CandidateError::Fatal(error)) => return Err(error),
-                Err(CandidateError::Retryable(error)) => {
-                    if integrity_error.is_none() {
-                        integrity_error = Some(error);
+                Err(CandidateError::PlausibleMismatch(error)) => {
+                    if plausible_mismatch.is_none() {
+                        plausible_mismatch = Some(error);
                     }
                 }
             }
         }
         let Some(password) = selected else {
-            if let Some(error) = integrity_error {
-                return Err(error);
+            // 与 find_candidate 相同的聚合规则：有校验字节拒绝的候选时，EOF 乱码
+            // 视为假阳性噪声按未找到处理；所有候选都通过校验字节却仍失败，
+            // 判定为数据损坏并升级为错误（不得误报为缺密码）。
+            if let (Some(error), false) = (&plausible_mismatch, header_rejected) {
+                return Err(error.clone());
             }
             state.skipped_encrypted += 1;
             warnings.push(format!("加密条目 {name} 无可用密码，已跳过"));
